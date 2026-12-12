@@ -1,0 +1,1067 @@
+// ==UserScript==
+// @name         Universal AI Scenario & Lore Exporter (All-in-One v6.0)
+// @namespace    http://tampermonkey.net/
+// @version      6.0
+// @description  Captures complete scenario/character card, SSE/WS chat streams, role-tagged DOM chat bubbles, modal lore, and resolved CDN image URLs across FictionLab, AI Dungeon, Character.AI, JanitorAI, and DreamGen
+// @author       Custom
+// @match        *://*.fictionlab.ai/*
+// @match        *://fictionlab.ai/*
+// @match        *://*.aidungeon.com/*
+// @match        *://*.character.ai/*
+// @match        *://*.janitorai.com/*
+// @match        *://*.dreamgen.com/*
+// @run-at       document-start
+// @grant        none
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    function getSiteConfig() {
+        const host = window.location.hostname.toLowerCase();
+        if (host.includes('fictionlab')) return { name: 'FictionLab', label: '⬇ Full Export', color: '#f97316', cdnBase: 'https://fictionlab.ai/image-cdn/' };
+        if (host.includes('aidungeon')) return { name: 'AIDungeon', label: '⬇ AID Export', color: '#eab308', cdnBase: '' };
+        if (host.includes('character.ai')) return { name: 'CharacterAI', label: '⬇ CAI Export', color: '#3b82f6', cdnBase: 'https://characterai.io/i/400/static/avatars/' };
+        if (host.includes('janitorai')) return { name: 'JanitorAI', label: '⬇ JAI Export', color: '#a855f7', cdnBase: 'https://ella.janitorai.com/' };
+        if (host.includes('dreamgen')) return { name: 'DreamGen', label: '⬇ DG Export', color: '#10b981', cdnBase: '' };
+        return { name: 'AISite', label: '⬇ Full Export', color: '#f97316', cdnBase: '' };
+    }
+
+    const SITE = getSiteConfig();
+
+    function getTargetEntityId() {
+        try {
+            const u = new URL(window.location.href);
+            const qp =
+                u.searchParams.get('scenario') ||
+                u.searchParams.get('character') ||
+                u.searchParams.get('char') ||
+                u.searchParams.get('characterId') ||
+                u.searchParams.get('scenarioId') ||
+                u.searchParams.get('storyId') ||
+                u.searchParams.get('worldId') ||
+                u.searchParams.get('id');
+            if (qp) return qp.trim().toLowerCase();
+
+            const parts = u.pathname.split('/').filter(Boolean);
+            if (parts.length >= 2 && /^(scenario|scenarios|character|characters|adventure|chat|chats|story|stories|bot)$/i.test(parts[0])) {
+                return parts[1].trim().toLowerCase();
+            }
+            return '';
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function getEntityKey() {
+        try {
+            const u = new URL(window.location.href);
+            const id = getTargetEntityId();
+            return u.origin + u.pathname + (id ? '?id=' + id : '');
+        } catch (e) {
+            return window.location.pathname;
+        }
+    }
+
+    function isChatPageCheck() {
+        return (
+            /\/(chat2?|chats)(\/|$)/i.test(window.location.pathname) ||
+            (/aidungeon/i.test(window.location.hostname) && /\/(adventure|play)(\/|$)/i.test(window.location.pathname))
+        );
+    }
+
+    let lastEntityKey = getEntityKey();
+    let isExporting = false;
+    let pendingNullResetTimer = null;
+
+    const store = {
+        apiPackets: [],
+        seenHashes: new Set(),
+        packetBySig: new Map(),
+        approxBytes: 0,
+        detectedTitle: '',
+        fullLoreAndCharacters: {},
+        openedModalLore: [],
+        seenModalTexts: new Set(),
+        resolvedImages: {},
+        streamedMessages: [],
+        seenStreamHashes: new Set(),
+        domMessages: new Set(),
+        domChatTurns: [],
+        domTurnMap: new Map(),
+        clickedElements: new WeakSet(),
+        tabsData: {}
+    };
+
+    function isGenericTitle(t) {
+        if (!t || typeof t !== 'string') return true;
+        const low = t.trim().toLowerCase();
+        if (low.length < 2) return true;
+        return (
+            low.includes('fictionlab') ||
+            low.includes('next gen ai') ||
+            low.includes('story platform') ||
+            low.includes('free and uncensored') ||
+            low === 'ai dungeon' ||
+            low === 'character.ai' ||
+            low === 'janitorai' ||
+            low === 'janitor ai' ||
+            low === 'dreamgen'
+        );
+    }
+
+    function resolveCdnUrl(rawPath, keyHint = '') {
+        if (!rawPath || typeof rawPath !== 'string') return '';
+        const clean = rawPath.trim();
+        if (!clean || clean.startsWith('data:') || clean.startsWith('blob:') || clean.startsWith('javascript:')) return '';
+        if (clean.startsWith('http://') || clean.startsWith('https://')) return clean;
+        if (clean.startsWith('//')) return 'https:' + clean;
+
+        if (SITE.name === 'FictionLab') {
+            if (/^image-cdn\//i.test(clean)) return 'https://fictionlab.ai/' + clean;
+            if (/^(characters|lore-images|scenarios|html-images|featured|world-images|backgrounds)\//i.test(clean)) {
+                return SITE.cdnBase + clean;
+            }
+        }
+
+        if (SITE.name === 'CharacterAI' && (keyHint === 'avatar_file_name' || /^uploaded\//i.test(clean))) {
+            return SITE.cdnBase + clean.replace(/^\/+/, '');
+        }
+
+        if (SITE.name === 'JanitorAI') {
+            if (/^(bot-avatars|avatars)\//i.test(clean)) {
+                return SITE.cdnBase + clean;
+            }
+            if (keyHint === 'avatar' && /^[^/]+\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(clean)) {
+                return 'https://ella.janitorai.com/bot-avatars/' + clean;
+            }
+        }
+
+        if (clean.startsWith('/')) return window.location.origin + clean;
+        return '';
+    }
+
+    function addResolvedImage(label, url, keyHint = '') {
+        const full = resolveCdnUrl(url, keyHint);
+        if (!full) return;
+        const low = full.toLowerCase();
+        if (
+            low.includes('favicon') ||
+            low.includes('frontend-static') ||
+            low.includes('/users/') ||
+            low.includes('image-cdn/users/') ||
+            /\/(logo|brand)[-_.]?/i.test(low)
+        ) {
+            return;
+        }
+        const cleanLabel = (typeof label === 'string' && label.trim()) ? label.trim() : 'Image';
+        if (!store.resolvedImages[full]) {
+            store.resolvedImages[full] = { label: cleanLabel, url: full };
+        } else if (cleanLabel !== 'Image' && store.resolvedImages[full].label === 'Image') {
+            store.resolvedImages[full].label = cleanLabel;
+        }
+    }
+
+    function quickHash(str) {
+        let h = 2166136261;
+        for (let i = 0; i < str.length; i++) {
+            h ^= str.charCodeAt(i);
+            h = (h * 16777619) >>> 0;
+        }
+        return h + '_' + str.length;
+    }
+
+    function performReset(newKey) {
+        lastEntityKey = newKey;
+        store.apiPackets = [];
+        store.seenHashes.clear();
+        store.packetBySig.clear();
+        store.approxBytes = 0;
+        store.detectedTitle = '';
+        store.fullLoreAndCharacters = {};
+        store.openedModalLore = [];
+        store.seenModalTexts.clear();
+        store.resolvedImages = {};
+        store.streamedMessages = [];
+        store.seenStreamHashes.clear();
+        store.domMessages.clear();
+        store.domChatTurns = [];
+        store.domTurnMap.clear();
+        store.clickedElements = new WeakSet();
+        store.tabsData = {};
+        updateBtn();
+    }
+
+    function checkUrlReset() {
+        if (isExporting) return;
+        const currentKey = getEntityKey();
+        if (currentKey === lastEntityKey) {
+            if (pendingNullResetTimer) {
+                clearTimeout(pendingNullResetTimer);
+                pendingNullResetTimer = null;
+            }
+            return;
+        }
+
+        const hadId = lastEntityKey.includes('?id=');
+        const hasIdNow = currentKey.includes('?id=') || /\/(scenario|scenarios|character|characters|adventure|chat|chats|story|stories)\/[^/]+/i.test(currentKey);
+        if (hadId && !hasIdNow) {
+            if (!pendingNullResetTimer) {
+                const targetKeySnapshot = currentKey;
+                pendingNullResetTimer = setTimeout(() => {
+                    pendingNullResetTimer = null;
+                    if (!isExporting && getEntityKey() === targetKeySnapshot && targetKeySnapshot !== lastEntityKey) {
+                        performReset(targetKeySnapshot);
+                    }
+                }, 400);
+            }
+            return;
+        }
+
+        if (pendingNullResetTimer) {
+            clearTimeout(pendingNullResetTimer);
+            pendingNullResetTimer = null;
+        }
+        performReset(currentKey);
+    }
+
+    const IMAGE_KEYS = [
+        'mainImage', 'avatarURL', 'avatar_url', 'avatar', 'avatar_file_name',
+        'image', 'image_url', 'imageUrl', 'imagePath', 'cover', 'cover_url',
+        'coverImage', 'banner', 'banner_url', 'portrait', 'portrait_url',
+        'thumbnail', 'thumbnail_url'
+    ];
+
+    const SKIP_SUBTREE_KEYS = new Set([
+        'scenarios', 'discover', 'explore', 'trending', 'popular',
+        'recommended', 'recommendations', 'similar', 'comments', 'replies',
+        'notifications', 'users', 'authors', 'creators', 'author', 'creator',
+        'user', 'models', 'plans', 'presets', 'tags'
+    ]);
+
+    const LORE_CONTAINER_KEYS = new Set([
+        'lorepieces', 'lore_pieces', 'storycards', 'story_cards',
+        'lore', 'loreentries', 'worldinfo', 'world_info',
+        'characters', 'locations', 'entries', 'factions', 'rules', 'monsters'
+    ]);
+
+    function isChatMessageObj(item) {
+        if (!item || typeof item !== 'object') return false;
+        const role = (item.role || item.sender || item.author_role || item.senderType || item.sender_type || '').toString().toLowerCase();
+        if (['user', 'assistant', 'bot', 'ai', 'model', 'system'].includes(role)) return true;
+        if (typeof item.is_bot === 'boolean' || typeof item.is_user === 'boolean' || typeof item.isBot === 'boolean' || typeof item.isUser === 'boolean') return true;
+        if (item.author && typeof item.author === 'object' && typeof item.author.is_human === 'boolean' && Array.isArray(item.candidates)) return true;
+        return false;
+    }
+
+    function isScenarioSummaryStub(item) {
+        if (!item || typeof item !== 'object') return false;
+        if (item.triggers || item.keys || /^(character|location|faction|rule|intimacy|monster|starts?|item|event)$/i.test(String(item.category || ''))) {
+            return false;
+        }
+        return (
+            item.playCount !== undefined ||
+            item.messageCount !== undefined ||
+            item.likesCount !== undefined ||
+            item.averageRating !== undefined ||
+            item.creatorId !== undefined ||
+            item.lorePieces !== undefined ||
+            item.lore_pieces !== undefined ||
+            item.storyCards !== undefined ||
+            item.story_cards !== undefined ||
+            item.customGreeting !== undefined ||
+            item.first_message !== undefined ||
+            item.tagline !== undefined
+        );
+    }
+
+    function maybeRecordLoreItem(item, parentKey = '') {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || isChatMessageObj(item)) return;
+
+        const inLoreContainer = LORE_CONTAINER_KEYS.has(parentKey.toLowerCase());
+        const hasLoreMarkers = !!(
+            item.category ||
+            item.triggers ||
+            item.keys ||
+            item.importance !== undefined ||
+            item.isAlwaysActive !== undefined
+        );
+
+        if (!inLoreContainer && !hasLoreMarkers) return;
+        if (isScenarioSummaryStub(item)) return;
+
+        const title = item.name || item.title || item.displayName || (typeof item.key === 'string' ? item.key : '');
+        const body = item.description || item.content || item.entry || item.text || item.value || item.personality || item.details || item.backstory || item.summary;
+
+        for (const imgKey of IMAGE_KEYS) {
+            if (typeof item[imgKey] === 'string') {
+                addResolvedImage(typeof title === 'string' ? title : imgKey, item[imgKey], imgKey);
+            }
+        }
+
+        if (typeof title === 'string' && title.trim() && typeof body === 'string' && body.trim().length > 15) {
+            const k = (item.id || title).toString().toLowerCase();
+            const prev = store.fullLoreAndCharacters[k];
+            if (!prev || JSON.stringify(item).length > JSON.stringify(prev).length) {
+                store.fullLoreAndCharacters[k] = item;
+            }
+        }
+    }
+
+    function harvestLoreFromPackets(obj, depth = 0, seen = new WeakSet(), parentKey = '') {
+        if (!obj || typeof obj !== 'object' || depth > 12) return;
+        if (seen.has(obj)) return;
+        seen.add(obj);
+
+        const targetId = getTargetEntityId();
+        const lowParent = parentKey.toLowerCase();
+        if (lowParent && SKIP_SUBTREE_KEYS.has(lowParent)) return;
+
+        if (Array.isArray(obj)) {
+            for (const item of obj) {
+                if (item && typeof item === 'object') {
+                    maybeRecordLoreItem(item, parentKey);
+                    harvestLoreFromPackets(item, depth + 1, seen, parentKey);
+                }
+            }
+            return;
+        }
+
+        const objId = (obj.id || obj.scenario_id || obj.character_id || '').toString().toLowerCase();
+        const objTitle = (obj.displayName || obj.title || obj.name || obj.participant__name || '').toString();
+
+        if (targetId && objId && isScenarioSummaryStub(obj) && objId !== targetId) {
+            return;
+        }
+
+        if (targetId && objId === targetId && objTitle && !isGenericTitle(objTitle)) {
+            store.detectedTitle = objTitle.trim();
+        }
+
+        if (LORE_CONTAINER_KEYS.has(lowParent) || (obj.category || obj.triggers || obj.keys)) {
+            maybeRecordLoreItem(obj, parentKey);
+        }
+
+        const isTargetEntity =
+            (!targetId && isScenarioSummaryStub(obj)) ||
+            (targetId && objId === targetId) ||
+            !!(obj.lorePieces || obj.lore_pieces || obj.storyCards || obj.story_cards || obj.customGreeting || obj.first_message);
+
+        if (isTargetEntity) {
+            if (objTitle && !isGenericTitle(objTitle) && !store.detectedTitle) {
+                store.detectedTitle = objTitle.trim();
+            }
+            for (const imgKey of IMAGE_KEYS) {
+                if (typeof obj[imgKey] === 'string') {
+                    addResolvedImage(objTitle || imgKey, obj[imgKey], imgKey);
+                }
+            }
+        }
+
+        for (const [k, v] of Object.entries(obj)) {
+            if (!v || typeof v !== 'object') continue;
+            if (SKIP_SUBTREE_KEYS.has(k.toLowerCase())) continue;
+            harvestLoreFromPackets(v, depth + 1, seen, k);
+        }
+    }
+
+    function isFeedNoiseUrl(url) {
+        return /\/(feed|explore|discover|trending|popular|recommended|recommendations|similar|notifications|models|plans|pricing|comments|replies|leaderboard|badges|announcements)(\/|\?|$)/i.test(url || '');
+    }
+
+    function isUnrelatedFeedPayload(url, data, rawStr) {
+        const targetId = getTargetEntityId();
+        if (!targetId) return false;
+        const lowStr = rawStr.toLowerCase();
+        if (lowStr.includes(targetId)) return false;
+
+        if (isFeedNoiseUrl(url)) return true;
+
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+            const list = data.scenarios || data.data?.scenarios || data.results || data.items;
+            if (Array.isArray(list) && list.length > 0 && isScenarioSummaryStub(list[0])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function recordPacket(url, data, reqSig = '') {
+        checkUrlReset();
+        if (!data || typeof data !== 'object') return;
+        let rawStr = '';
+        try {
+            rawStr = JSON.stringify(data);
+        } catch (e) {
+            return;
+        }
+        if (rawStr.length < 30 || /analytics|telemetry|posthog|sentry|segment|gtag|metrics|heartbeat/i.test(url)) return;
+        if (isUnrelatedFeedPayload(url, data, rawStr)) return;
+
+        const hash = quickHash(rawStr);
+        if (store.seenHashes.has(hash)) return;
+
+        if (reqSig && store.packetBySig.has(reqSig)) {
+            const prev = store.packetBySig.get(reqSig);
+            if (rawStr.length <= prev.len) return;
+            store.seenHashes.add(hash);
+            store.approxBytes += (rawStr.length - prev.len);
+            prev.packet.data = data;
+            prev.packet.time = Date.now();
+            prev.len = rawStr.length;
+            harvestLoreFromPackets(data);
+            updateBtn();
+            return;
+        }
+
+        store.seenHashes.add(hash);
+        store.approxBytes += rawStr.length;
+        const packet = { url, time: Date.now(), data };
+        store.apiPackets.push(packet);
+        if (reqSig) {
+            store.packetBySig.set(reqSig, { packet, len: rawStr.length });
+        }
+        harvestLoreFromPackets(data);
+        updateBtn();
+    }
+
+    function captureSseStream(url, res) {
+        try {
+            if (!res || !res.body || res.bodyUsed) return;
+            const reader = res.clone().body.getReader();
+            const decoder = new TextDecoder();
+            let fullStream = '';
+            let lineBuffer = '';
+            let assembledText = '';
+            let latestCumulative = '';
+            let sawSseData = false;
+
+            const processLine = (rawLine) => {
+                const line = rawLine.replace(/\r$/, '');
+                if (!line.startsWith('data:')) return;
+                sawSseData = true;
+                const payload = line.slice(5).trim();
+                if (!payload || payload === '[DONE]') return;
+                try {
+                    const parsed = JSON.parse(payload);
+                    const delta =
+                        parsed.choices?.[0]?.delta?.content ??
+                        parsed.delta?.text ??
+                        parsed.delta?.content ??
+                        parsed.content_block?.text ??
+                        parsed.token ??
+                        '';
+                    if (typeof delta === 'string' && delta.length > 0) {
+                        assembledText += delta;
+                    }
+
+                    const fullMsg =
+                        parsed.choices?.[0]?.message?.content ??
+                        parsed.turn?.candidates?.[0]?.raw_content ??
+                        parsed.replies?.[0]?.text ??
+                        parsed.data?.sendAction?.text ??
+                        '';
+                    if (typeof fullMsg === 'string' && fullMsg.length > latestCumulative.length) {
+                        latestCumulative = fullMsg;
+                    }
+
+                    if (!delta && !fullMsg) {
+                        const generic = parsed.content ?? parsed.text ?? parsed.message ?? parsed.response ?? '';
+                        if (typeof generic === 'string' && generic.length > 0) {
+                            if (assembledText && generic.startsWith(assembledText)) {
+                                assembledText = generic;
+                            } else if (latestCumulative && generic.startsWith(latestCumulative)) {
+                                latestCumulative = generic;
+                            } else {
+                                assembledText += generic;
+                            }
+                        }
+                    }
+                } catch (e) {
+                    if (!payload.startsWith('{') && !payload.startsWith('[')) {
+                        assembledText += payload;
+                    }
+                }
+            };
+
+            (async () => {
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    const chunk = decoder.decode(value, { stream: true });
+                    fullStream += chunk;
+                    lineBuffer += chunk;
+                    const lines = lineBuffer.split('\n');
+                    lineBuffer = lines.pop() || '';
+                    for (const line of lines) processLine(line);
+                }
+                const tail = decoder.decode();
+                if (tail) {
+                    fullStream += tail;
+                    lineBuffer += tail;
+                }
+                if (lineBuffer) processLine(lineBuffer);
+
+                if (!sawSseData) {
+                    const trimmed = fullStream.trim();
+                    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+                        try {
+                            recordPacket(url, JSON.parse(trimmed));
+                            return;
+                        } catch (e) {}
+                    }
+                }
+
+                const finalText = (latestCumulative.trim() || assembledText.trim() || (!sawSseData ? fullStream.trim() : ''));
+                if (finalText.length > 40 && !/^\s*[\[{]/.test(finalText)) {
+                    const sh = quickHash(finalText);
+                    if (!store.seenStreamHashes.has(sh)) {
+                        store.seenStreamHashes.add(sh);
+                        store.streamedMessages.push({ url, time: Date.now(), text: finalText });
+                        updateBtn();
+                    }
+                }
+            })().catch(() => {});
+        } catch (e) {}
+    }
+
+    function isIgnoredNetworkUrl(url) {
+        if (!url || typeof url !== 'string') return true;
+        return /\.(png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot|css|js|mjs|map|mp3|mp4|webm|wasm)(\?|$)|\/_next\/static\/|sentry\.io|datadog|amplitude|segment\.|analytics|posthog|gtag|googletagmanager|doubleclick|mixpanel|intercom|stripe\.com|cloudflareinsights/i.test(url);
+    }
+
+    function isApiCandidateUrl(url) {
+        if (isIgnoredNetworkUrl(url)) return false;
+        return /fictionlab|aidungeon|character|janitor|dreamgen|supabase|graphql|trpc|api/i.test(url);
+    }
+
+    const origFetch = window.fetch;
+    window.fetch = async function (...args) {
+        const res = await origFetch.apply(this, args);
+        try {
+            const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+            if (!isIgnoredNetworkUrl(url) && res && !res.bodyUsed && typeof res.clone === 'function') {
+                const method = (args[1]?.method || (args[0] && typeof args[0] === 'object' ? args[0].method : '') || 'GET').toUpperCase();
+                const reqBody = typeof args[1]?.body === 'string' ? args[1].body : '';
+                const reqSig = method + ':' + url + (reqBody ? ':' + quickHash(reqBody) : '');
+                const ctype = ((res.headers && res.headers.get('content-type')) || '').toLowerCase();
+
+                if (
+                    ctype.includes('text/event-stream') ||
+                    ctype.includes('ndjson') ||
+                    (!ctype.includes('application/json') && /stream|generate|completion/i.test(url))
+                ) {
+                    captureSseStream(url, res);
+                } else if (isApiCandidateUrl(url) || ctype.includes('application/json')) {
+                    res.clone().text().then(txt => {
+                        const t = (txt || '').trimStart();
+                        if (t.startsWith('{') || t.startsWith('[')) {
+                            recordPacket(url, JSON.parse(t), reqSig);
+                        }
+                    }).catch(() => {});
+                }
+            }
+        } catch (e) {}
+        return res;
+    };
+
+    const origOpen = XMLHttpRequest.prototype.open;
+    const origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (m, url) {
+        this._m = (m || 'GET').toUpperCase();
+        this._u = url;
+        return origOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function (body) {
+        const bodyStr = typeof body === 'string' ? body : '';
+        const reqSig = (this._m || 'GET') + ':' + (this._u || '') + (bodyStr ? ':' + quickHash(bodyStr) : '');
+        this.addEventListener('load', function () {
+            try {
+                if (!this._u || !isApiCandidateUrl(this._u)) return;
+                if (this.responseType === 'json' && this.response && typeof this.response === 'object') {
+                    recordPacket(this._u, this.response, reqSig);
+                    return;
+                }
+                if (!this.responseType || this.responseType === 'text') {
+                    const txt = (this.responseText || '').trimStart();
+                    if (txt.startsWith('{') || txt.startsWith('[')) {
+                        recordPacket(this._u, JSON.parse(txt), reqSig);
+                    }
+                }
+            } catch (e) {}
+        });
+        return origSend.apply(this, arguments);
+    };
+
+    const OrigWS = window.WebSocket;
+    if (OrigWS) {
+        window.WebSocket = function (url, protocols) {
+            const ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+            try {
+                const wsUrl = typeof url === 'string' ? url : String(url || '');
+                ws.addEventListener('message', (ev) => {
+                    try {
+                        if (typeof ev.data === 'string') {
+                            const t = ev.data.trimStart();
+                            if (t.startsWith('{') || t.startsWith('[')) {
+                                recordPacket('ws://' + wsUrl, JSON.parse(t));
+                            }
+                        }
+                    } catch (e) {}
+                });
+            } catch (e) {}
+            return ws;
+        };
+        window.WebSocket.prototype = OrigWS.prototype;
+        window.WebSocket.CONNECTING = OrigWS.CONNECTING;
+        window.WebSocket.OPEN = OrigWS.OPEN;
+        window.WebSocket.CLOSING = OrigWS.CLOSING;
+        window.WebSocket.CLOSED = OrigWS.CLOSED;
+    }
+
+    const origPushState = history.pushState;
+    const origReplaceState = history.replaceState;
+    history.pushState = function (...args) {
+        const ret = origPushState.apply(this, args);
+        setTimeout(checkUrlReset, 0);
+        return ret;
+    };
+    history.replaceState = function (...args) {
+        const ret = origReplaceState.apply(this, args);
+        setTimeout(checkUrlReset, 0);
+        return ret;
+    };
+    window.addEventListener('popstate', checkUrlReset);
+
+    function getVisibleModals() {
+        return Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter(el => {
+            if (el.closest('[data-exporter-ui]')) return false;
+            const style = window.getComputedStyle(el);
+            return style.display !== 'none' && style.visibility !== 'hidden' && el.offsetHeight > 40;
+        });
+    }
+
+    function getActiveScopeRoot() {
+        if (!isChatPageCheck()) {
+            const modals = getVisibleModals();
+            const largeModal = modals.find(m => m.offsetHeight > 300);
+            if (largeModal) return largeModal;
+        }
+        return document.querySelector('main') || document.body;
+    }
+
+    function detectDomBubbleRole(el) {
+        let cur = el;
+        for (let depth = 0; depth < 6 && cur && cur !== document.body && cur.tagName !== 'MAIN'; depth++) {
+            // Stop climbing once we reach a container holding multiple separate chat bubbles
+            if (depth > 0 && cur.querySelectorAll('article, [data-message-id], [class*="prose"], [class*="markdown"]').length > 1) {
+                break;
+            }
+            const attrRole = (
+                cur.getAttribute?.('data-role') ||
+                cur.getAttribute?.('data-author-role') ||
+                cur.getAttribute?.('data-sender') ||
+                ''
+            ).toLowerCase();
+            if (attrRole === 'user' || attrRole === 'human' || cur.getAttribute?.('data-is-user') === 'true') return 'user';
+            if (attrRole === 'assistant' || attrRole === 'bot' || attrRole === 'ai' || attrRole === 'model' || cur.getAttribute?.('data-is-bot') === 'true') return 'assistant';
+
+            const cls = (typeof cur.className === 'string' ? cur.className : '').toLowerCase();
+            if (/\b(user-message|human-message|sender-user)\b/.test(cls)) return 'user';
+            if (/\b(assistant-message|bot-message|ai-message|sender-bot)\b/.test(cls)) return 'assistant';
+
+            const inner = cur.innerText || '';
+            if (/\bGive Feedback\b/i.test(inner) || cur.querySelector?.('button[aria-label*="regenerate" i], button[aria-label*="feedback" i]')) {
+                return 'assistant';
+            }
+            if (/\b(ml-auto|justify-end|self-end)\b/.test(cls)) {
+                return 'user';
+            }
+            cur = cur.parentElement;
+        }
+        const selfTxt = (el.innerText || '').trim();
+        if (/^(?:[^\n]{2,80}\n)?\s*📅/.test(selfTxt) && /🎯/.test(selfTxt)) return 'assistant';
+        return 'unknown';
+    }
+
+    function cleanDomMessageText(rawTxt) {
+        return (rawTxt || '')
+            .replace(/\n*\s*Give Feedback\s*$/i, '')
+            .replace(/\n*\s*(?:Copy|Edit|Regenerate|Delete)\s*$/i, '')
+            .trim();
+    }
+
+    function harvestDomChatMessages() {
+        if (!isChatPageCheck()) return;
+        const candidates = Array.from(document.querySelectorAll('article, [data-message-id], [class*="message"], [class*="prose"], [class*="markdown"], [data-role]'));
+        for (const el of candidates) {
+            if (el.closest('[data-exporter-ui], header, nav')) continue;
+            if (el.querySelector('textarea, input, nav')) continue;
+            if (el.querySelectorAll('article, [data-message-id], [class*="prose"], [class*="markdown"]').length > 1) continue;
+            const childRich = el.querySelector('article, [data-message-id], [class*="prose"], [class*="markdown"]');
+            if (childRich && (childRich.innerText || '').trim().length > 45) continue;
+
+            const txt = cleanDomMessageText(el.innerText || '');
+            if (
+                txt.length > 45 &&
+                !/Everything the AI generates is fictional|Write how the story continues|⬇ Full Export|⬇ AID Export|⬇ CAI Export|⬇ JAI Export|⬇ DG Export/i.test(txt)
+            ) {
+                const role = detectDomBubbleRole(el);
+                store.domMessages.add(txt);
+                const key = quickHash(txt);
+                if (!store.domTurnMap.has(key)) {
+                    const entry = { role, text: txt };
+                    store.domTurnMap.set(key, entry);
+                    store.domChatTurns.push(entry);
+                } else if (role !== 'unknown' && store.domTurnMap.get(key).role === 'unknown') {
+                    store.domTurnMap.get(key).role = role;
+                }
+            }
+        }
+    }
+
+    function harvestDomImages(scopeRoot) {
+        if (!scopeRoot) return [];
+        const imgs = Array.from(scopeRoot.querySelectorAll('img')).filter(i => {
+            if (i.closest('[data-exporter-ui]')) return false;
+            if (!i.src || !i.src.startsWith('http')) return false;
+            const low = i.src.toLowerCase();
+            if (low.includes('/users/') || low.includes('image-cdn/users/')) return false;
+            if (i.complete && i.naturalWidth > 0) return i.naturalWidth > 64;
+            const rect = i.getBoundingClientRect();
+            return i.width > 64 || rect.width > 48 || /image-cdn\/(characters|lore-images|scenarios|html-images)/i.test(low);
+        });
+
+        const urls = [];
+        for (const i of imgs) {
+            addResolvedImage(i.alt || store.detectedTitle || 'DOM Image', i.src);
+            urls.push(i.src);
+        }
+        return Array.from(new Set(urls));
+    }
+
+    function scrapeActiveView() {
+        harvestDomChatMessages();
+        const scopeRoot = getActiveScopeRoot() || document.body;
+        const imgs = harvestDomImages(scopeRoot);
+
+        const inputs = Array.from(scopeRoot.querySelectorAll('input'))
+            .filter(i => i.type !== 'hidden' && i.type !== 'file' && !i.closest('[data-exporter-ui]'))
+            .map((el, idx) => ({
+                label: el.placeholder || el.name || el.getAttribute('aria-label') || `input_${idx}`,
+                value: el.value
+            }));
+
+        const textareas = Array.from(scopeRoot.querySelectorAll('textarea'))
+            .filter(t => !t.closest('[data-exporter-ui]'))
+            .map((el, idx) => ({
+                label: el.placeholder || el.name || el.getAttribute('aria-label') || `textarea_${idx}`,
+                value: el.value
+            }));
+
+        const richEditors = Array.from(scopeRoot.querySelectorAll('[contenteditable="true"], .ql-editor, .ProseMirror'))
+            .filter(el => !el.closest('[data-exporter-ui]') && (el.innerText || '').trim().length > 20)
+            .map((el, idx) => ({
+                label: el.getAttribute('aria-label') || el.getAttribute('data-placeholder') || `rich_editor_${idx}`,
+                value: (el.innerText || '').trim()
+            }));
+
+        return {
+            rawText: scopeRoot ? (scopeRoot.innerText || '') : '',
+            images: imgs,
+            inputs,
+            textareas,
+            richEditors
+        };
+    }
+
+    async function closeVisibleModal(modal, sleep) {
+        if (!modal) return;
+        const closeBtn =
+            modal.querySelector('button[aria-label*="close" i], button[class*="close" i], [data-dismiss]') ||
+            Array.from(modal.querySelectorAll('button')).find(b => /^[×✕]$/.test((b.innerText || '').trim()));
+        if (closeBtn) {
+            try { closeBtn.click(); } catch (e) {}
+            await sleep(120);
+        }
+        if (document.body.contains(modal)) {
+            try {
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+            } catch (e) {}
+            await sleep(120);
+        }
+    }
+
+    function isSafeInteractiveElement(el) {
+        if (!el || el.closest('header, nav, [data-exporter-ui], a, [class*="comment" i], [class*="similar" i], [class*="recommend" i]')) {
+            return false;
+        }
+        if (el.getAttribute('aria-haspopup') === 'menu') return false;
+        if (el.getAttribute('aria-expanded') === 'true' || el.getAttribute('data-state') === 'open') return false;
+        return true;
+    }
+
+    
+    async function harvestIndexedDB() {
+        if (typeof indexedDB === "undefined") return;
+        try {
+            const dbs = indexedDB.databases ? await indexedDB.databases() : [{ name: "localforage" }];
+            for (const dbInfo of dbs) {
+                if (!dbInfo || !dbInfo.name) continue;
+                await new Promise(resolve => {
+                    const req = indexedDB.open(dbInfo.name);
+                    req.onerror = () => resolve();
+                    req.onsuccess = () => {
+                        const db = req.result;
+                        const storeNames = Array.from(db.objectStoreNames || []);
+                        if (!storeNames.length) { db.close(); return resolve(); }
+                        let pending = storeNames.length;
+                        for (const sName of storeNames) {
+                            try {
+                                const tx = db.transaction(sName, "readonly");
+                                const os = tx.objectStore(sName);
+                                const getAllReq = os.getAll();
+                                getAllReq.onsuccess = () => {
+                                    const rows = getAllReq.result || [];
+                                    for (let i = 0; i < rows.length; i++) {
+                                        let val = rows[i];
+                                        if (typeof val === "string" && (val.startsWith("{") || val.startsWith("["))) {
+                                            try { val = JSON.parse(val); } catch (e) {}
+                                        }
+                                        if (val && typeof val === "object") {
+                                            recordPacket("idb://" + dbInfo.name + "/" + sName + "/" + i, val);
+                                        }
+                                    }
+                                    if (--pending === 0) { db.close(); resolve(); }
+                                };
+                                getAllReq.onerror = () => { if (--pending === 0) { db.close(); resolve(); } };
+                            } catch (e) { if (--pending === 0) { db.close(); resolve(); } }
+                        }
+                    };
+                });
+            }
+        } catch (e) {}
+    }
+
+    async function expandVisibleToggles(scopeRoot, sleep) {
+        for (const det of Array.from(scopeRoot.querySelectorAll("details:not([open])"))) {
+            if (!det.closest("[data-exporter-ui], header, nav, [class*='comment' i]")) det.open = true;
+        }
+        const expandButtons = Array.from(scopeRoot.querySelectorAll("button, [role='button'], [aria-expanded='false'], summary, .ql-spoiler-true"));
+        for (const el of expandButtons) {
+            if (store.clickedElements.has(el) || !isSafeInteractiveElement(el)) continue;
+            if (el.closest("[class*='comment' i]") || el.getBoundingClientRect().top < 170) continue;
+            const txt = (el.innerText || el.textContent || "").replace(/[⌄⌃›‹▼▲▶◀\n\r]+/g, " ").trim();
+            const isAriaCollapsed = el.getAttribute("aria-expanded") === "false" && txt.length > 0 && txt.length < 60;
+            if (
+                isAriaCollapsed ||
+                /^(show more|read more|see more|more details|load more|view all|show all|lore|lore pieces?|characters?|locations?|factions?|rules?|monsters?|items?|world|story cards?|spoilers?)(\s*\(\d+\))?$/i.test(txt) ||
+                el.classList.contains("ql-spoiler-true")
+            ) {
+                store.clickedElements.add(el);
+                try { el.click(); } catch (e) {}
+                await sleep(140);
+            }
+        }
+    }
+
+    async function scrollSinglePass(scroller, scopeRoot, isChatPage, label, statusCallback, sleep) {
+        const maxScroll = Math.min(scroller.scrollHeight, 45000);
+        const step = Math.max(450, Math.floor(window.innerHeight * 0.85));
+        for (let y = 0; y <= maxScroll; y += step) {
+            scroller.scrollTo({ top: y, behavior: "instant" });
+            if (!isChatPage) await expandVisibleToggles(scopeRoot, sleep);
+            harvestDomChatMessages();
+            harvestDomImages(scopeRoot);
+            const cHdr = Array.from(scopeRoot.querySelectorAll("h1, h2, h3, h4")).find(h =>
+                !h.closest("[data-exporter-ui]") && /^Comments(\s*\(\d+\))?$/i.test((h.innerText || "").trim())
+            );
+            if (cHdr && cHdr.getBoundingClientRect().top >= 0 && cHdr.getBoundingClientRect().top < window.innerHeight) break;
+            if (statusCallback) statusCallback(`⏳ ${label} (${Math.min(100, Math.round((y / (maxScroll || 1)) * 100))}%)...`);
+            await sleep(200);
+        }
+    }
+
+    async function autoScrollAndOpenEntries(statusCallback) {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        const isChatPage = isChatPageCheck();
+        await harvestIndexedDB();
+
+        // Check if we are on a multi-tab Scenario Creator/Editor (Details | Story | Lore | Settings)
+        const tabOrder = ["Details", "Story", "Lore", "Settings"];
+        const foundTabs = tabOrder.map(name =>
+            Array.from(document.querySelectorAll("button, [role='tab'], a")).find(el =>
+                !el.closest("[data-exporter-ui]") &&
+                el.getBoundingClientRect().top < 200 &&
+                new RegExp("^" + name + "$", "i").test((el.innerText || "").trim())
+            )
+        ).filter(Boolean);
+
+        if (!isChatPage && foundTabs.length >= 2) {
+            const pageScroller = document.scrollingElement || document.documentElement;
+            for (const tab of foundTabs) {
+                const tabName = (tab.innerText || "").trim();
+                try { tab.click(); } catch (e) {}
+                await sleep(800);
+                // Close any blocking popup modal if one appeared
+                for (const m of getVisibleModals()) await closeVisibleModal(m, sleep);
+                pageScroller.scrollTo({ top: 0, behavior: "instant" });
+                await scrollSinglePass(pageScroller, document.body, false, tabName, statusCallback, sleep);
+            }
+            await harvestIndexedDB();
+            return;
+        }
+
+        // Standard single-page / modal / chat scan
+        const scopeRoot = getActiveScopeRoot() || document.body;
+        const isModalScoped = !isChatPage && scopeRoot.matches && scopeRoot.matches("[role='dialog'], [aria-modal='true']");
+        let primaryScroller = document.scrollingElement || document.documentElement;
+        if (isModalScoped) {
+            const p = scopeRoot.parentElement;
+            if (p && p !== document.body && window.getComputedStyle(p).position === "fixed" && p.scrollHeight > p.clientHeight + 80) primaryScroller = p;
+            else if (scopeRoot.scrollHeight > scopeRoot.clientHeight + 80) primaryScroller = scopeRoot;
+        }
+
+        await scrollSinglePass(primaryScroller, scopeRoot, isChatPage, "Scanning", statusCallback, sleep);
+        if (isChatPage) {
+            primaryScroller.scrollTo({ top: primaryScroller.scrollHeight, behavior: "instant" });
+            harvestDomChatMessages();
+        }
+        await harvestIndexedDB();
+    }
+
+    function detectExportTitle(snap) {
+        if (store.detectedTitle && !isGenericTitle(store.detectedTitle)) {
+            return store.detectedTitle;
+        }
+        const rawText = snap?.rawText || '';
+        const lines = rawText.split('\n').map(l => l.trim()).filter(Boolean);
+        const presentsIdx = lines.findIndex(l => /PRESENTS:$/i.test(l));
+        if (presentsIdx !== -1 && lines[presentsIdx + 1] && !isGenericTitle(lines[presentsIdx + 1])) {
+            return lines[presentsIdx + 1];
+        }
+        const scopeRoot = getActiveScopeRoot();
+        if (scopeRoot) {
+            const heading = Array.from(scopeRoot.querySelectorAll('h1, h2')).find(h => {
+                const txt = (h.innerText || '').trim();
+                return txt.length > 1 && txt.length < 100 && !isGenericTitle(txt);
+            });
+            if (heading) return heading.innerText.trim();
+        }
+        const headerEl = Array.from(document.querySelectorAll('header h1, header h2, [class*="header"] h1, [class*="title"]')).find(el => !el.closest('[data-exporter-ui], nav'));
+        if (headerEl) {
+            const ht = (headerEl.innerText || '').trim();
+            if (ht.length > 1 && ht.length < 100 && !isGenericTitle(ht)) return ht;
+        }
+        if (document.title && !isGenericTitle(document.title)) {
+            return document.title.trim();
+        }
+        return SITE.name;
+    }
+
+    function buildPayload() {
+        if (store.apiPackets.length === 0) {
+            try {
+                const nextEl = document.getElementById('__NEXT_DATA__');
+                if (nextEl && nextEl.textContent) {
+                    recordPacket('ssr://__NEXT_DATA__', JSON.parse(nextEl.textContent), 'ssr:__NEXT_DATA__');
+                }
+            } catch (e) {}
+        }
+
+        const snap = scrapeActiveView();
+        const detectedTitle = detectExportTitle(snap);
+        return {
+            exportMeta: {
+                version: '4.8',
+                site: SITE.name,
+                title: detectedTitle,
+                exportedAt: new Date().toISOString(),
+                url: window.location.href
+            },
+            fullLoreAndCharacters: Object.values(store.fullLoreAndCharacters),
+            openedModalLore: store.openedModalLore,
+            resolvedImages: Object.values(store.resolvedImages),
+            streamedMessages: store.streamedMessages,
+            domMessages: Array.from(store.domMessages),
+            domChatTurns: store.domChatTurns,
+            domSnapshot: snap,
+            apiPackets: store.apiPackets
+        };
+    }
+
+    function updateBtn() {
+        const btn = document.getElementById('vm-exporter-v44');
+        if (!btn || btn.dataset.busy === '1') return;
+        const loreCount = Object.keys(store.fullLoreAndCharacters).length + store.openedModalLore.length;
+        const imgCount = Object.keys(store.resolvedImages).length;
+        const kb = Math.round(store.approxBytes / 1024);
+        btn.innerText = `${SITE.label} ~${kb}KB (${loreCount}L / ${imgCount}🖼)`;
+    }
+
+    function mountBtn() {
+        checkUrlReset();
+        if (!document.body) return;
+        if (document.getElementById('vm-exporter-v44')) return;
+        const btn = document.createElement('button');
+        btn.id = 'vm-exporter-v44';
+        btn.dataset.exporterUi = '1';
+        btn.innerText = SITE.label;
+        Object.assign(btn.style, {
+            position: 'fixed',
+            bottom: '68px',
+            right: '14px',
+            zIndex: '999999',
+            padding: '11px 16px',
+            backgroundColor: SITE.color,
+            color: '#ffffff',
+            border: 'none',
+            borderRadius: '10px',
+            fontWeight: 'bold',
+            fontSize: '13px',
+            cursor: 'pointer',
+            boxShadow: '0 4px 14px rgba(0,0,0,0.45)'
+        });
+
+        btn.addEventListener('click', async () => {
+            if (btn.dataset.busy === '1') return;
+            btn.dataset.busy = '1';
+            isExporting = true;
+            try {
+                await autoScrollAndOpenEntries((msg) => { btn.innerText = msg; });
+                const payload = buildPayload();
+                const jsonStr = JSON.stringify(payload, null, 2);
+                const kb = Math.round(new Blob([jsonStr]).size / 1024);
+                const imgCount = payload.resolvedImages.length;
+                const cleanTitle = (payload.exportMeta.title || SITE.name)
+                    .replace(/[^a-z0-9]/gi, '_')
+                    .replace(/_+/g, '_')
+                    .replace(/^_|_$/g, '')
+                    .toLowerCase() || SITE.name.toLowerCase();
+                const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${cleanTitle}_${SITE.name}_${kb}KB_${Date.now()}.json`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                btn.innerText = `✅ Saved ~${kb}KB (${imgCount}🖼)`;
+            } finally {
+                isExporting = false;
+                setTimeout(() => {
+                    btn.dataset.busy = '0';
+                    updateBtn();
+                }, 2500);
+            }
+        });
+
+        document.body.appendChild(btn);
+        updateBtn();
+    }
+
+    window.addEventListener('DOMContentLoaded', mountBtn);
+    window.addEventListener('load', mountBtn);
+    setInterval(mountBtn, 1500);
+})();
