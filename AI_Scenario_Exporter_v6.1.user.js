@@ -386,14 +386,18 @@
 
     function captureScenarioRoot(obj, sourceLabel = '', depth = 0) {
         if (!obj || typeof obj !== 'object' || Array.isArray(obj) || depth > 2) return;
-        // Early exit: nothing more to capture.
-        const remaining = SCENARIO_ROOT_KEYS.filter(k => isEmptyValue(store.scenarioRoot[k]));
-        if (remaining.length === 0) return;
-        for (const key of remaining) {
+        // Evaluate every permitted SCENARIO_ROOT_KEY present in the source (not only
+        // currently-empty ones) so later sources can reach the merge policy with richer
+        // information. mergeScenarioRootField preserves valid existing values and never
+        // lets empty/malformed later values overwrite useful content.
+        for (const key of SCENARIO_ROOT_KEYS) {
             if (key in obj) {
                 mergeScenarioRootField(key, obj[key], sourceLabel);
             }
         }
+        // Bound traversal: stop descending once all keys hold non-empty content.
+        const allFilled = SCENARIO_ROOT_KEYS.every(k => !isEmptyValue(store.scenarioRoot[k]));
+        if (allFilled) return;
         // Harvest nested entity blocks (e.g. { data: { character: {...} } }).
         if (depth < 2) {
             for (const k of Object.keys(obj)) {
@@ -402,8 +406,8 @@
                     // Skip very large containers (feed/list stubs) to bound work on mobile.
                     if (Object.keys(v).length > 200) continue;
                     captureScenarioRoot(v, sourceLabel, depth + 1);
-                    const remaining2 = SCENARIO_ROOT_KEYS.filter(kk => isEmptyValue(store.scenarioRoot[kk]));
-                    if (remaining2.length === 0) return;
+                    const allFilled2 = SCENARIO_ROOT_KEYS.every(kk => !isEmptyValue(store.scenarioRoot[kk]));
+                    if (allFilled2) return;
                 }
             }
         }
@@ -1085,6 +1089,51 @@
         }
     }
 
+    // Merge a single snapshot field (rawText): keep the most useful non-empty text,
+    // never replace informative content with shorter/empty content, and avoid
+    // uncontrolled concatenation of repeated snapshots.
+    function mergeTabsRawText(prev, snap) {
+        const p = (prev || '').toString();
+        const s = (snap || '').toString();
+        if (!s.trim()) return p;
+        if (!p.trim()) return s;
+        return s.length >= p.length ? s : p;
+    }
+
+    // Merge image records (URL strings) independently: preserve unique URLs,
+    // deduplicate by stable identifier (the resolved URL), never discard images
+    // because another snapshot has longer rawText.
+    function mergeTabsImages(prev, snap) {
+        const set = new Set((prev || []).filter(Boolean));
+        for (const url of (snap || [])) {
+            if (url) set.add(url);
+        }
+        return Array.from(set);
+    }
+
+    // Merge field records ({label, value}) independently for inputs, textareas,
+    // and richEditors: preserve useful values, distinguish genuinely different
+    // fields by label, and avoid duplicating the same field across captures.
+    function mergeTabsFieldRecords(prev, snap) {
+        const map = new Map();
+        for (const r of (prev || [])) {
+            if (r && typeof r.label === 'string' && r.label) map.set(r.label, r);
+        }
+        for (const r of (snap || [])) {
+            if (!r || typeof r.label !== 'string' || !r.label) continue;
+            const existing = map.get(r.label);
+            if (!existing) {
+                map.set(r.label, r);
+            } else {
+                const curVal = (existing.value || '').toString();
+                const newVal = (r.value || '').toString().trim();
+                if (!curVal.trim() && newVal) existing.value = r.value;
+                else if (newVal.length > curVal.trim().length) existing.value = r.value;
+            }
+        }
+        return Array.from(map.values());
+    }
+
     async function autoScrollAndOpenEntries(statusCallback) {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         const isChatPage = isChatPageCheck();
@@ -1105,8 +1154,10 @@
             for (const tab of foundTabs) {
                 const tabName = (tab.innerText || "").trim();
                 try { tab.click(); } catch (e) {}
-                await sleep(800);
+
                 // Wait for dynamically loaded tab content to settle before capturing.
+                // The readiness helper owns the entire bounded (~800ms) wait and exits
+                // early once content stabilizes; no separate fixed delay precedes it.
                 await waitForTabContentReady(sleep);
                 // Close any blocking popup modal if one appeared
                 for (const m of getVisibleModals()) await closeVisibleModal(m, sleep);
@@ -1122,9 +1173,17 @@
                 if (hasContent && !store.tabsData[tabName]) {
                     store.tabsData[tabName] = snap;
                 } else if (hasContent) {
-                    // Merge: keep richer captured content, never overwrite with empty/incomplete.
+                    // Field-wise merge: combine useful information from multiple
+                    // snapshots instead of choosing one entire snapshot based on
+                    // rawText length. Never overwrite with empty/incomplete data.
                     const prev = store.tabsData[tabName];
-                    if ((snap.rawText || '').length > (prev.rawText || '').length) store.tabsData[tabName] = snap;
+                    store.tabsData[tabName] = {
+                        rawText: mergeTabsRawText(prev.rawText, snap.rawText),
+                        images: mergeTabsImages(prev.images, snap.images),
+                        inputs: mergeTabsFieldRecords(prev.inputs, snap.inputs),
+                        textareas: mergeTabsFieldRecords(prev.textareas, snap.textareas),
+                        richEditors: mergeTabsFieldRecords(prev.richEditors, snap.richEditors)
+                    };
                 }
                 // FIX: Wire modal content extraction into store.openedModalLore
                 for (const modal of getVisibleModals()) {
