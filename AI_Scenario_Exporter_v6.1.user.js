@@ -84,6 +84,7 @@
         packetBySig: new Map(),
         approxBytes: 0,
         detectedTitle: '',
+        scenarioRoot: {},
         fullLoreAndCharacters: {},
         openedModalLore: [],
         seenModalTexts: new Set(),
@@ -202,6 +203,7 @@
         store.packetBySig.clear();
         store.approxBytes = 0;
         store.detectedTitle = '';
+        store.scenarioRoot = {};
         store.fullLoreAndCharacters = {};
         store.openedModalLore = [];
         store.seenModalTexts.clear();
@@ -333,7 +335,7 @@
         if (isScenarioSummaryStub(item)) return;
 
         const title = item.name || item.title || item.displayName || (typeof item.key === 'string' ? item.key : '');
-        const body = item.description || item.content || item.entry || item.text || item.value || item.personality || item.details || item.backstory || item.summary;
+        const body = item.description || item.content || item.entry || item.text || item.value || item.personality || item.details || item.backstory || item.summary || item.prompt;
         const catHint = (item.category || item.type || parentKey || '').toString();
 
         for (const imgKey of IMAGE_KEYS) {
@@ -347,6 +349,62 @@
             const prev = store.fullLoreAndCharacters[k];
             if (!prev || JSON.stringify(item).length > JSON.stringify(prev).length) {
                 store.fullLoreAndCharacters[k] = item;
+            }
+        }
+    }
+
+    const SCENARIO_ROOT_KEYS = [
+        'title', 'name', 'description', 'tagline', 'scenario', 'personality',
+        'definition', 'systemPrompt', 'rules', 'customGreeting', 'first_message',
+        'greeting', 'example_dialogs', 'plotComponents'
+    ];
+
+    function isEmptyValue(v) {
+        if (v === undefined || v === null) return true;
+        if (typeof v === 'string') return v.trim().length === 0;
+        if (Array.isArray(v)) return v.length === 0;
+        if (typeof v === 'object') return Object.keys(v).length === 0;
+        return false;
+    }
+
+    function mergeScenarioRootField(key, value, source) {
+        if (isEmptyValue(value)) return;
+        const cur = store.scenarioRoot[key];
+        if (isEmptyValue(cur)) {
+            store.scenarioRoot[key] = value;
+            return;
+        }
+        // Prefer richer non-empty captured data; never replace with empty/incomplete.
+        try {
+            const curLen = JSON.stringify(cur).length;
+            const newLen = JSON.stringify(value).length;
+            if (newLen > curLen) store.scenarioRoot[key] = value;
+        } catch (e) {
+            if (isEmptyValue(cur)) store.scenarioRoot[key] = value;
+        }
+    }
+
+    function captureScenarioRoot(obj, sourceLabel = '', depth = 0) {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj) || depth > 2) return;
+        // Early exit: nothing more to capture.
+        const remaining = SCENARIO_ROOT_KEYS.filter(k => isEmptyValue(store.scenarioRoot[k]));
+        if (remaining.length === 0) return;
+        for (const key of remaining) {
+            if (key in obj) {
+                mergeScenarioRootField(key, obj[key], sourceLabel);
+            }
+        }
+        // Harvest nested entity blocks (e.g. { data: { character: {...} } }).
+        if (depth < 2) {
+            for (const k of Object.keys(obj)) {
+                const v = obj[k];
+                if (v && typeof v === 'object' && !Array.isArray(v)) {
+                    // Skip very large containers (feed/list stubs) to bound work on mobile.
+                    if (Object.keys(v).length > 200) continue;
+                    captureScenarioRoot(v, sourceLabel, depth + 1);
+                    const remaining2 = SCENARIO_ROOT_KEYS.filter(kk => isEmptyValue(store.scenarioRoot[kk]));
+                    if (remaining2.length === 0) return;
+                }
             }
         }
     }
@@ -403,13 +461,60 @@
 
         for (const [k, v] of Object.entries(obj)) {
             if (!v || typeof v !== 'object') continue;
-            if (SKIP_SUBTREE_KEYS.has(k.toLowerCase())) continue;
+            if (SKIP_SUBTREE_KEYS.has(k.toLowerCase())) {
+                // Feed/list containers (scenarios, characters, locations, ...) can still wrap
+                // the target entity's full data or rich lore items. Scan them shallowly instead
+                // of dropping the whole subtree, which previously caused silent content loss.
+                if (Array.isArray(v)) {
+                    for (const item of v) {
+                        if (item && typeof item === 'object') {
+                            maybeRecordLoreItem(item, k);
+                            const itemId = (item.id || item.scenario_id || item.character_id || '').toString().toLowerCase();
+                            const isRich = SCENARIO_ROOT_KEYS.some(kk => kk in item)
+                                || item.lorePieces || item.lore_pieces || item.storyCards || item.story_cards
+                                || item.plotComponents || item.worldInfo || item.world_info || item.lorebooks;
+                            if ((targetId && itemId === targetId) || isRich) {
+                                harvestLoreFromPackets(item, depth + 1, seen, k);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             harvestLoreFromPackets(v, depth + 1, seen, k);
         }
     }
 
     function isFeedNoiseUrl(url) {
         return /\/(feed|explore|discover|trending|popular|recommended|recommendations|similar|notifications|models|plans|pricing|comments|replies|leaderboard|badges|announcements)(\/|\?|$)/i.test(url || '');
+    }
+
+    const LORE_PACKET_KEYS = new Set([
+        'lorepieces', 'lore_pieces', 'storycards', 'story_cards',
+        'plotcomponents', 'plot_components', 'worldinfo', 'world_info',
+        'lorebooks', 'lorebook', 'loreentries', 'lore_entries'
+    ]);
+
+    function containsLoreData(obj) {
+        if (!obj || typeof obj !== 'object') return false;
+        if (Array.isArray(obj)) {
+            for (const item of obj) {
+                if (item && typeof item === 'object' && containsLoreData(item)) return true;
+            }
+            return false;
+        }
+        for (const k of Object.keys(obj)) {
+            if (LORE_PACKET_KEYS.has(k.toLowerCase())) return true;
+            const v = obj[k];
+            if (Array.isArray(v)) {
+                if (containsLoreData(v)) return true;
+            } else if (v && typeof v === 'object') {
+                for (const k2 of Object.keys(v)) {
+                    if (LORE_PACKET_KEYS.has(k2.toLowerCase())) return true;
+                }
+            }
+        }
+        return false;
     }
 
     function isUnrelatedFeedPayload(url, data, rawStr) {
@@ -419,6 +524,10 @@
         if (lowStr.includes(targetId)) return false;
 
         if (isFeedNoiseUrl(url)) return true;
+
+        // Never discard packets that carry relevant lore / story-card / plot / world data,
+        // even when they are wrapped inside a scenarios/results listing payload.
+        if (data && typeof data === 'object' && containsLoreData(data)) return false;
 
         if (data && typeof data === 'object' && !Array.isArray(data)) {
             const list = data.scenarios || data.data?.scenarios || data.results || data.items;
@@ -458,6 +567,7 @@
             prev.packet.time = Date.now();
             prev.len = rawStr.length;
             harvestLoreFromPackets(data);
+            captureScenarioRoot(data);
             updateBtn();
             return;
         }
@@ -470,6 +580,7 @@
             store.packetBySig.set(reqSig, { packet, len: rawStr.length });
         }
         harvestLoreFromPackets(data);
+        captureScenarioRoot(data);
         updateBtn();
     }
 
@@ -814,6 +925,21 @@
                 value: (el.innerText || '').trim()
             }));
 
+        // Capture scenario/character root fields from Customize/Edit page form inputs.
+        const allFormFields = [...inputs, ...textareas, ...richEditors];
+        for (const f of allFormFields) {
+            const lbl = (f.label || '').toString().toLowerCase().replace(/[^a-z0-9]+/g, '');
+            const val = typeof f.value === 'string' ? f.value : String(f.value || '');
+            if (!val.trim()) continue;
+            for (const key of SCENARIO_ROOT_KEYS) {
+                const normKey = key.replace(/_/g, '');
+                if (lbl === normKey || lbl.includes(normKey) || normKey.includes(lbl)) {
+                    mergeScenarioRootField(key, val, 'form:' + f.label);
+                    break;
+                }
+            }
+        }
+
         return {
             rawText: scopeRoot ? (scopeRoot.innerText || '') : '',
             images: imgs,
@@ -910,7 +1036,7 @@
             const isAriaCollapsed = el.getAttribute("aria-expanded") === "false" && txt.length > 0 && txt.length < 60;
             if (
                 isAriaCollapsed ||
-                /^(show more|read more|see more|more details|load more|view all|show all|lore|lore pieces?|characters?|locations?|factions?|rules?|monsters?|items?|world|story cards?|spoilers?)(\s*\(\d+\))?$/i.test(txt) ||
+                /^(show more|read more|see more|more details|load more|view all|show all|lore|lore pieces?|characters?|locations?|factions?|rules?|monsters?|items?|world|story cards?|spoilers?|character definition|personality|scenario|first message|example dialogs?|lorebook|introduction|backstory|definition)(\s*\(\d+\))?$/i.test(txt) ||
                 el.classList.contains("ql-spoiler-true")
             ) {
                 store.clickedElements.add(el);
@@ -937,13 +1063,35 @@
         }
     }
 
+    // Lightweight readiness poll for tab content. Resolves early once the DOM
+    // content stabilizes, with a safe ~800ms timeout fallback. Avoids deep or
+    // repeated DOM rescans and never polls while exporting.
+    async function waitForTabContentReady(sleep) {
+        const maxPolls = 8; // ~800ms at 100ms cadence
+        const pollMs = 100;
+        let prevSignal = null;
+        for (let i = 0; i < maxPolls; i++) {
+            await sleep(pollMs);
+            let signal = 0;
+            try {
+                const fields = document.querySelectorAll('textarea, input, [contenteditable="true"], .ql-editor, .ProseMirror');
+                for (const f of fields) {
+                    if (f.closest && f.closest('[data-exporter-ui]')) continue;
+                    signal += (typeof f.value === 'string' ? f.value : (f.innerText || '')).length;
+                }
+            } catch (e) {}
+            if (prevSignal !== null && signal === prevSignal) return;
+            prevSignal = signal;
+        }
+    }
+
     async function autoScrollAndOpenEntries(statusCallback) {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         const isChatPage = isChatPageCheck();
         await harvestIndexedDB();
 
-        // Check if we are on a multi-tab Scenario Creator/Editor (Details | Story | Lore | Settings)
-        const tabOrder = ["Details", "Story", "Lore", "Settings"];
+        // Check if we are on a multi-tab Scenario Creator/Editor (Details | Plot | Story | Characters | Lore | ... | Advanced)
+        const tabOrder = ["Details", "Plot", "Story", "Characters", "Lore", "Story Cards", "Locations", "World", "Rules", "Style", "Opening", "Settings", "Advanced"];
         const foundTabs = tabOrder.map(name =>
             Array.from(document.querySelectorAll("button, [role='tab'], a")).find(el =>
                 !el.closest("[data-exporter-ui]") &&
@@ -958,10 +1106,26 @@
                 const tabName = (tab.innerText || "").trim();
                 try { tab.click(); } catch (e) {}
                 await sleep(800);
+                // Wait for dynamically loaded tab content to settle before capturing.
+                await waitForTabContentReady(sleep);
                 // Close any blocking popup modal if one appeared
                 for (const m of getVisibleModals()) await closeVisibleModal(m, sleep);
                 pageScroller.scrollTo({ top: 0, behavior: "instant" });
                 await scrollSinglePass(pageScroller, document.body, false, tabName, statusCallback, sleep);
+                // Capture the tab's actual content and structure without replacing prior data.
+                const snap = scrapeActiveView();
+                const hasContent = snap.rawText && snap.rawText.trim().length > 0
+                    || snap.images && snap.images.length > 0
+                    || snap.inputs && snap.inputs.length > 0
+                    || snap.textareas && snap.textareas.length > 0
+                    || snap.richEditors && snap.richEditors.length > 0;
+                if (hasContent && !store.tabsData[tabName]) {
+                    store.tabsData[tabName] = snap;
+                } else if (hasContent) {
+                    // Merge: keep richer captured content, never overwrite with empty/incomplete.
+                    const prev = store.tabsData[tabName];
+                    if ((snap.rawText || '').length > (prev.rawText || '').length) store.tabsData[tabName] = snap;
+                }
                 // FIX: Wire modal content extraction into store.openedModalLore
                 for (const modal of getVisibleModals()) {
                     const modalText = (modal.innerText || '').trim();
@@ -1072,6 +1236,8 @@
             domMessages: Array.from(store.domMessages),
             domChatTurns: store.domChatTurns,
             domSnapshot: snap,
+            tabsData: store.tabsData,
+            scenarioRoot: store.scenarioRoot,
             apiPackets: store.apiPackets
         };
     }
@@ -1085,9 +1251,34 @@
         btn.innerText = `${SITE.label} ~${kb}KB (${loreCount}L / ${imgCount}🖼)`;
     }
 
+    let exporterObserver = null;
+    let remountScheduled = false;
+
+    function ensureExporterObserver() {
+        if (exporterObserver) {
+            try { exporterObserver.observe(document.documentElement || document.body, { childList: true, subtree: true }); } catch (e) {}
+            return;
+        }
+        exporterObserver = new MutationObserver((mutations) => {
+            if (isExporting || remountScheduled) return;
+            if (document.getElementById('vm-exporter-v44')) return;
+            remountScheduled = true;
+            setTimeout(() => {
+                remountScheduled = false;
+                if (document.body && !document.getElementById('vm-exporter-v44') && !isExporting) {
+                    mountBtn();
+                }
+            }, 250);
+        });
+        try {
+            exporterObserver.observe(document.documentElement || document.body, { childList: true, subtree: true });
+        } catch (e) {}
+    }
+
     function mountBtn() {
         checkUrlReset();
         if (!document.body) return;
+        ensureExporterObserver();
         if (document.getElementById('vm-exporter-v44')) return;
         const btn = document.createElement('button');
         btn.id = 'vm-exporter-v44';
@@ -1151,4 +1342,6 @@
     window.addEventListener('load', mountBtn);
     // FIX: Optimize mountBtn so setInterval only calls updateBtn when newly mounting
     // Removed the setInterval that was running DOM updates every 1.5 seconds
+    // MutationObserver (ensureExporterObserver) remounts #vm-exporter-v44 if removed
+    // during SPA navigation, without duplicating the button or polling.
 })();
