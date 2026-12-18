@@ -1279,6 +1279,7 @@
             const title = getFictionLabLoreCardTitle(node);
             const text = (node.innerText || node.textContent || "").trim();
             if (!title || title.length > 140 || text.length < title.length || text.length > 5000) return false;
+            if (FICTIONLAB_LORE_CATEGORIES.some(category => normalizeLoreIdentity(category) === normalizeLoreIdentity(title))) return false;
             // Prefer the smallest card-like clickable node to avoid clicking its list/container ancestor.
             return !Array.from(node.children || []).some(child =>
                 child.matches && child.matches(selectors) && getFictionLabLoreCardTitle(child)
@@ -1331,7 +1332,7 @@
 
             let scrollContainer = pageScroller;
             let y = 0, stableBottomPasses = 0, openedInCategory = 0;
-            const maxPasses = 180;
+            const maxPasses = 1200;
             for (let pass = 0; pass < maxPasses; pass++) {
                 const scope = document.querySelector("main") || document.body;
                 const cards = getFictionLabLoreCards(scope);
@@ -1387,6 +1388,7 @@
                 }
                 break;
             }
+            scrollContainer.scrollTo({ top: 0, behavior: "instant" });
             pageScroller.scrollTo({ top: 0, behavior: "instant" });
             await sleep(100);
         }
