@@ -1227,13 +1227,13 @@
         ).trim();
         const readLabel = (labels) => {
             const escaped = labels.join("|");
-            const re = new RegExp("^(?:" + escaped + ")\\\\s*[:：]\\\\s*(.*)$", "i");
+            const re = new RegExp("^(?:" + escaped + ")\\s*[:：]\\s*(.*)$", "i");
             const start = lines.findIndex(line => re.test(line));
             if (start < 0) return "";
             const first = lines[start].match(re)?.[1] || "";
             const following = [];
             for (let i = start + 1; i < lines.length; i++) {
-                if (/^(?:category|type|triggers?|keys?|description|content|entry|image)\\s*[:：]/i.test(lines[i])) break;
+                if (/^(?:category|type|triggers?|keys?|description|content|entry|image)\s*[:：]/i.test(lines[i])) break;
                 following.push(lines[i]);
             }
             return [first, ...following].filter(Boolean).join("\n").trim();
