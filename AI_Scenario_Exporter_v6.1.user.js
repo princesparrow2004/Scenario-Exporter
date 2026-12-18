@@ -1564,7 +1564,7 @@
             }
             return readHydrationField(lines, labels);
         };
-        const type = valueFor(["type", "category", "kind"]) || fallbackCategory;
+        const type = valueFor(["type", "category", "kind", "role", "world"]) || fallbackCategory;
         const triggers = valueFor(["triggers?", "keys?", "keywords?"]);
         const body = valueFor(["entry", "description", "content", "lore", "text", "definition", "backstory", "personality"]) || lines.slice(1).join("\n");
         const notes = valueFor(["notes?", "author notes?", "creator notes?"]);
