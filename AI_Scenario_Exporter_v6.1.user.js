@@ -1172,6 +1172,7 @@
         return Array.from(map.values());
     }
 
+
     async function autoScrollAndOpenEntries(statusCallback) {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         const isChatPage = isChatPageCheck();
@@ -1201,6 +1202,9 @@
                 for (const m of getVisibleModals()) await closeVisibleModal(m, sleep);
                 pageScroller.scrollTo({ top: 0, behavior: "instant" });
                 await scrollSinglePass(pageScroller, document.body, false, tabName, statusCallback, sleep);
+                if (SITE.name === "FictionLab" && /^Lore$/i.test(tabName)) {
+                    await hydrateFictionLabLoreTab(sleep, statusCallback);
+                }
                 // Capture the tab's actual content and structure without replacing prior data.
                 const snap = scrapeActiveView();
                 const hasContent = snap.rawText && snap.rawText.trim().length > 0
@@ -1270,6 +1274,227 @@
             await closeVisibleModal(modal, sleep);
         }
         await harvestIndexedDB();
+    }
+
+    // FictionLab's Lore tab exposes category-filtered card previews. IndexedDB can
+    // contain only the first page, so hydrate remaining cards through their detail
+    // panels without changing the normal scan path used by other platforms.
+    const FICTIONLAB_LORE_CATEGORIES = [
+        "Character", "Location", "Faction", "Item", "Rule", "Lore",
+        "Secret", "Monster", "Starts", "Event", "Intimacy"
+    ];
+
+    function normalizeLoreIdentity(value) {
+        return String(value || "").trim().toLocaleLowerCase().replace(/\s+/g, " ");
+    }
+
+    function upsertHydratedLoreEntry(entry) {
+        if (!entry || typeof entry !== "object") return null;
+        const title = String(entry.name || entry.title || "").trim();
+        const category = String(entry.category || "").trim();
+        if (!title || !category) return null;
+        const identity = normalizeLoreIdentity(category) + "::" + normalizeLoreIdentity(title);
+        let existingKey = Object.keys(store.fullLoreAndCharacters).find(key => {
+            const current = store.fullLoreAndCharacters[key];
+            return current && normalizeLoreIdentity(current.category) + "::" +
+                normalizeLoreIdentity(current.name || current.title) === identity;
+        });
+        const key = existingKey || ("fictionlab::" + identity);
+        const previous = existingKey ? store.fullLoreAndCharacters[existingKey] : {};
+        const merged = { ...previous, ...entry, name: title, title, category };
+        for (const field of ["description", "content", "triggers", "imageUrl"]) {
+            const oldValue = previous[field], newValue = entry[field];
+            if (Array.isArray(oldValue) || Array.isArray(newValue)) {
+                const values = [...(Array.isArray(oldValue) ? oldValue : oldValue ? [oldValue] : []),
+                    ...(Array.isArray(newValue) ? newValue : newValue ? [newValue] : [])];
+                merged[field] = Array.from(new Set(values.map(v => String(v).trim()).filter(Boolean)));
+            } else if (typeof oldValue === "string" && typeof newValue === "string") {
+                merged[field] = newValue.length >= oldValue.length ? newValue : oldValue;
+            } else if (oldValue && !newValue) {
+                merged[field] = oldValue;
+            }
+        }
+        store.fullLoreAndCharacters[key] = merged;
+        return merged;
+    }
+
+    function extractFictionLabLoreEntry(modal, fallbackCategory) {
+        if (!modal) return null;
+        const text = (modal.innerText || modal.textContent || "").trim();
+        const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        const heading = modal.querySelector("h1, h2, h3, [data-testid*='title' i], [class*='title' i]");
+        const title = String(
+            (heading && (heading.innerText || heading.textContent)) ||
+            (modal.querySelector("input[name*='name' i], input[placeholder*='name' i]") || {}).value ||
+            lines[0] || ""
+        ).trim();
+        const readLabel = (labels) => {
+            const escaped = labels.join("|");
+            const re = new RegExp("^(?:" + escaped + ")\\s*[:：]\\s*(.*)$", "i");
+            const start = lines.findIndex(line => re.test(line));
+            if (start < 0) return "";
+            const first = lines[start].match(re)?.[1] || "";
+            const following = [];
+            for (let i = start + 1; i < lines.length; i++) {
+                if (/^(?:category|type|triggers?|keys?|description|content|entry|image)\s*[:：]/i.test(lines[i])) break;
+                following.push(lines[i]);
+            }
+            return [first, ...following].filter(Boolean).join("\n").trim();
+        };
+        const category = readLabel(["category", "type"]) || fallbackCategory || "";
+        const triggersText = readLabel(["triggers?", "keys?"]);
+        const description = readLabel(["description", "content", "entry"]) ||
+            (heading ? lines.slice(Math.max(1, lines.indexOf(String(heading.innerText || heading.textContent).trim()) + 1)).join("\n") : lines.slice(1).join("\n"));
+        const images = Array.from(modal.querySelectorAll("img")).map(img =>
+            resolveCdnUrl(img.currentSrc || img.src || img.getAttribute("src") || "", "image")
+        ).filter(Boolean);
+        const imageUrl = images[0] || "";
+        if (!title) return null;
+        if (imageUrl) addResolvedImage(title, imageUrl, "image", category || fallbackCategory);
+        return {
+            name: title,
+            title,
+            category: String(category).trim(),
+            triggers: triggersText ? triggersText.split(/[,;\n]/).map(v => v.trim()).filter(Boolean) : [],
+            description: description.trim(),
+            content: description.trim(),
+            imageUrl,
+            source: "fictionlab-lore-modal"
+        };
+    }
+
+    function getFictionLabLoreCardTitle(card) {
+        if (!card) return "";
+        const titleEl = card.querySelector("h1, h2, h3, h4, [data-title], [class*='title' i]");
+        const raw = titleEl
+            ? (titleEl.getAttribute("data-title") || titleEl.innerText || titleEl.textContent || "")
+            : (card.getAttribute("data-title") || card.getAttribute("aria-label") || (card.innerText || card.textContent || "").split(/\r?\n/)[0]);
+        return String(raw || "").trim().replace(/\s+/g, " ");
+    }
+
+    function getFictionLabLoreCards(scope) {
+        const selectors = "button, [role='button'], article, [tabindex='0'], [class*='card' i], [data-testid*='lore' i]";
+        const nodes = Array.from(scope.querySelectorAll(selectors));
+        return nodes.filter(node => {
+            if (!node || node.closest("[data-exporter-ui], header, nav, [role='tablist']")) return false;
+            const rect = node.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return false;
+            const title = getFictionLabLoreCardTitle(node);
+            const text = (node.innerText || node.textContent || "").trim();
+            if (!title || title.length > 140 || text.length < title.length || text.length > 5000) return false;
+            if (FICTIONLAB_LORE_CATEGORIES.some(category => normalizeLoreIdentity(category) === normalizeLoreIdentity(title))) return false;
+            // Prefer the smallest card-like clickable node to avoid clicking its list/container ancestor.
+            return !Array.from(node.children || []).some(child =>
+                child.matches && child.matches(selectors) && getFictionLabLoreCardTitle(child)
+            );
+        });
+    }
+
+    function getFictionLabLoreScrollContainer(card) {
+        let node = card && card.parentElement;
+        while (node && node !== document.body) {
+            if (node.scrollHeight > node.clientHeight + 60) {
+                const style = window.getComputedStyle(node);
+                if (/(auto|scroll)/.test((style.overflowY || "") + " " + (style.overflow || ""))) return node;
+            }
+            node = node.parentElement;
+        }
+        return document.scrollingElement || document.documentElement;
+    }
+
+    function getFictionLabLorePanels() {
+        const selectors = '[role="dialog"], [aria-modal="true"], aside[class*="drawer" i], [class*="drawer"][data-state="open"]';
+        return Array.from(document.querySelectorAll(selectors)).filter(panel => {
+            if (panel.closest("[data-exporter-ui]")) return false;
+            const style = window.getComputedStyle(panel);
+            return style.display !== "none" && style.visibility !== "hidden" && panel.offsetHeight > 40;
+        });
+    }
+
+    async function waitForFictionLabLorePanel(previousPanels, sleep) {
+        for (let i = 0; i < 24; i++) {
+            const panels = getFictionLabLorePanels();
+            const fresh = panels.find(panel => !previousPanels.includes(panel)) || panels[0];
+            if (fresh) return fresh;
+            await sleep(100);
+        }
+        return null;
+    }
+
+    async function hydrateFictionLabLoreTab(sleep, statusCallback) {
+        if (SITE.name !== "FictionLab") return;
+        const processed = new Set();
+        const pageScroller = document.scrollingElement || document.documentElement;
+        for (const category of FICTIONLAB_LORE_CATEGORIES) {
+            const filter = Array.from(document.querySelectorAll("button, [role='button'], [role='tab'], [role='option']"))
+                .find(el => !el.closest("[data-exporter-ui]") &&
+                    normalizeLoreIdentity(el.innerText || el.textContent) === normalizeLoreIdentity(category));
+            if (!filter) continue;
+            try { filter.click(); } catch (e) { continue; }
+            await sleep(180);
+
+            let scrollContainer = pageScroller;
+            let y = 0, stableBottomPasses = 0, openedInCategory = 0;
+            const maxPasses = 1200;
+            for (let pass = 0; pass < maxPasses; pass++) {
+                const scope = document.querySelector("main") || document.body;
+                const cards = getFictionLabLoreCards(scope);
+                if (cards.length) scrollContainer = getFictionLabLoreScrollContainer(cards[0]);
+                const card = cards.find(candidate => {
+                    const title = getFictionLabLoreCardTitle(candidate);
+                    const identity = normalizeLoreIdentity(category) + "::" + normalizeLoreIdentity(title);
+                    return title && !processed.has(identity) && !Object.values(store.fullLoreAndCharacters).some(item =>
+                        item && normalizeLoreIdentity(item.category) + "::" +
+                        normalizeLoreIdentity(item.name || item.title) === identity
+                    );
+                });
+
+                if (card) {
+                    const title = getFictionLabLoreCardTitle(card);
+                    const identity = normalizeLoreIdentity(category) + "::" + normalizeLoreIdentity(title);
+                    processed.add(identity);
+                    const previousPanels = getFictionLabLorePanels();
+                    try { card.click(); } catch (e) {}
+                    const panel = await waitForFictionLabLorePanel(previousPanels, sleep);
+                    if (panel) {
+                        const entry = extractFictionLabLoreEntry(panel, category);
+                        if (entry) {
+                            // The selected category is authoritative when the detail panel omits a category label.
+                            if (!entry.category) entry.category = category;
+                            upsertHydratedLoreEntry(entry);
+                            openedInCategory++;
+                            if (statusCallback) statusCallback("⏳ FictionLab Lore: " + category + " (" + openedInCategory + " hydrated)...");
+                        }
+                        await closeVisibleModal(panel, sleep);
+                        if (document.body.contains(panel)) {
+                            const close = panel.querySelector("button[aria-label*='close' i], button[class*='close' i], [data-dismiss]");
+                            if (close) { try { close.click(); } catch (e) {} }
+                            await sleep(160);
+                        }
+                    }
+                    continue;
+                }
+
+                const maxScroll = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+                if (y < maxScroll) {
+                    y = Math.min(maxScroll, y + Math.max(400, Math.floor(window.innerHeight * 0.8)));
+                    scrollContainer.scrollTo({ top: y, behavior: "instant" });
+                    await sleep(180);
+                    stableBottomPasses = 0;
+                    continue;
+                }
+                // A final bottom re-scan catches cards appended by lazy loading.
+                if (stableBottomPasses < 2) {
+                    stableBottomPasses++;
+                    await sleep(220);
+                    continue;
+                }
+                break;
+            }
+            scrollContainer.scrollTo({ top: 0, behavior: "instant" });
+            pageScroller.scrollTo({ top: 0, behavior: "instant" });
+            await sleep(100);
+        }
     }
 
     function detectExportTitle(snap) {
