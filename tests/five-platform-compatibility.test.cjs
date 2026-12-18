@@ -31,7 +31,7 @@ function resolveImage(hostname, origin, pathValue, keyHint = '') {
 
 function targetId(url) {
   const fn = extract('function getTargetEntityId()', 'function getEntityKey()');
-  return vm.runInNewContext('(function(window){' + fn + '; return getTargetEntityId;})', {})(
+  return vm.runInNewContext('(function(window){' + fn + '; return getTargetEntityId;})', { URL })(
     { location: { href: url } }
   )();
 }
