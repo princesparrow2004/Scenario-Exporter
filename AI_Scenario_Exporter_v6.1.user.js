@@ -1179,7 +1179,7 @@
         await harvestIndexedDB();
 
         // Check if we are on a multi-tab Scenario Creator/Editor (Details | Plot | Story | Characters | Lore | ... | Advanced)
-        const tabOrder = ["Details", "Plot", "Story", "Characters", "Lore", "Story Cards", "Locations", "World", "Rules", "Style", "Opening", "Settings", "Advanced"];
+        const tabOrder = ["Details", "Plot", "Story", "Characters", "Roles", "Lore", "Lorebook", "Script", "Story Cards", "Locations", "World", "Rules", "Style", "Opening", "Settings", "Advanced"];
         const foundTabs = tabOrder.map(name =>
             Array.from(document.querySelectorAll("button, [role='tab'], a")).find(el =>
                 !el.closest("[data-exporter-ui]") &&
@@ -1204,6 +1204,15 @@
                 await scrollSinglePass(pageScroller, document.body, false, tabName, statusCallback, sleep);
                 if (SITE.name === "FictionLab" && /^Lore$/i.test(tabName)) {
                     await hydrateFictionLabLoreTab(sleep, statusCallback);
+                }
+                if (SITE.name === "AIDungeon" && /^Story Cards?$/i.test(tabName)) {
+                    await hydratePlatformAccordionTab(SITE.name, tabName, sleep, statusCallback);
+                }
+                if (SITE.name === "DreamGen" && /^(Roles?|Characters?|World|Lore)$/i.test(tabName)) {
+                    await hydratePlatformAccordionTab(SITE.name, tabName, sleep, statusCallback);
+                }
+                if (SITE.name === "JanitorAI" && /^(Lorebook|Script)$/i.test(tabName)) {
+                    await hydratePlatformAccordionTab(SITE.name, tabName, sleep, statusCallback);
                 }
                 // Capture the tab's actual content and structure without replacing prior data.
                 const snap = scrapeActiveView();
@@ -1259,6 +1268,17 @@
         if (isChatPage) {
             primaryScroller.scrollTo({ top: primaryScroller.scrollHeight, behavior: "instant" });
             harvestDomChatMessages();
+            await paginateChatHistoryUpward(SITE.name, sleep, statusCallback);
+            if (SITE.name === "JanitorAI") {
+                await hydratePlatformAccordionTab(SITE.name, "Lorebook", sleep, statusCallback);
+                await hydratePlatformAccordionTab(SITE.name, "Script", sleep, statusCallback);
+            }
+            primaryScroller.scrollTo({ top: primaryScroller.scrollHeight, behavior: "instant" });
+            harvestDomChatMessages();
+        }
+        if (SITE.name === "JanitorAI" && !isChatPage) {
+            await hydratePlatformAccordionTab(SITE.name, "Lorebook", sleep, statusCallback);
+            await hydratePlatformAccordionTab(SITE.name, "Script", sleep, statusCallback);
         }
         // FIX: Wire modal content extraction into store.openedModalLore
         for (const modal of getVisibleModals()) {
@@ -1496,6 +1516,159 @@
             await sleep(100);
         }
     }
+
+
+    function readHydrationField(lines, labels) {
+        const re = new RegExp("^(?:" + labels.join("|") + ")\\s*[:：]\\s*(.*)$", "i");
+        const start = lines.findIndex(line => re.test(line));
+        if (start < 0) return "";
+        const out = [lines[start].match(re)?.[1] || ""];
+        for (let i = start + 1; i < lines.length; i++) {
+            if (/^[\w -]{2,28}\s*[:：]/.test(lines[i])) break;
+            out.push(lines[i]);
+        }
+        return out.join("\n").trim();
+    }
+
+    function getPlatformAccordionCandidates(scope) {
+        return Array.from(scope.querySelectorAll("details:not([open]), [aria-expanded='false'], [data-state='closed'], [data-collapsed='true']"))
+            .filter(el => el && !el.closest("[data-exporter-ui], header, nav, [role='tablist'], [class*='comment' i]") &&
+                el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0);
+    }
+
+    function getPlatformAccordionRoot(trigger) {
+        if (!trigger) return null;
+        if (trigger.matches("details")) return trigger;
+        return trigger.closest("article, li, [data-testid*='accordion' i], [data-testid*='card' i], [class*='accordion' i], [class*='card' i], [class*='lore' i], [class*='drawer' i]") || trigger.parentElement || trigger;
+    }
+
+    function getPlatformAccordionTitle(root, trigger) {
+        const heading = root.querySelector("h1, h2, h3, h4, [data-title], [class*='title' i], summary");
+        return String(heading ? (heading.getAttribute("data-title") || heading.innerText || heading.textContent || "") :
+            (trigger.getAttribute("aria-label") || trigger.innerText || trigger.textContent || ""))
+            .trim().split(/\r?\n/)[0].replace(/\s+/g, " ").slice(0, 180);
+    }
+
+    function extractPlatformAccordionEntry(root, trigger, platform, fallbackCategory) {
+        if (!root) return null;
+        const lines = String(root.innerText || root.textContent || "").trim().split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+        const title = getPlatformAccordionTitle(root, trigger);
+        if (!title || title.length < 2) return null;
+        const valueFor = labels => {
+            const re = new RegExp("^(?:" + labels.join("|") + ")\\s*:?$", "i");
+            const label = Array.from(root.querySelectorAll("label")).find(el => re.test((el.innerText || el.textContent || "").trim()));
+            if (label) {
+                const control = label.control || label.querySelector("input, textarea, [contenteditable='true']") ||
+                    (label.parentElement && label.parentElement.querySelector("input, textarea, [contenteditable='true']"));
+                if (control) return String(control.value || control.innerText || control.textContent || "").trim();
+            }
+            return readHydrationField(lines, labels);
+        };
+        const type = valueFor(["type", "category", "kind"]);
+        const role = valueFor(["role", "character role"]);
+        const world = valueFor(["world", "setting"]);
+        const triggers = valueFor(["triggers?", "keys?", "keywords?"]);
+        const body = valueFor(["entry", "description", "content", "lore", "text", "definition", "backstory", "personality"]) || lines.slice(1).join("\n");
+        const notes = valueFor(["notes?", "author notes?", "creator notes?"]);
+        if (!body.trim() && !triggers && !notes && !role && !world) return null;
+        return {
+            name: title, title, category: String(type || fallbackCategory || "Lore").trim(),
+            type: type || role || world || fallbackCategory || "Lore", role, world,
+            triggers: triggers ? triggers.split(/[,;\n]/).map(x => x.trim()).filter(Boolean) : [],
+            keys: triggers ? triggers.split(/[,;\n]/).map(x => x.trim()).filter(Boolean) : [],
+            description: body.trim(), content: body.trim(), entry: body.trim(), notes,
+            source: platform.toLowerCase() + "-accordion"
+        };
+    }
+
+    async function hydratePlatformAccordionTab(platform, tabName, sleep, statusCallback) {
+        const tab = String(tabName || "").toLowerCase();
+        let category = "";
+        if (platform === "AIDungeon" && /story cards?/.test(tab)) category = "Story Card";
+        else if (platform === "DreamGen" && /(role|character)/.test(tab)) category = "Role";
+        else if (platform === "DreamGen" && /world/.test(tab)) category = "World";
+        else if (platform === "DreamGen" && /lore/.test(tab)) category = "Lore";
+        else if (platform === "JanitorAI" && /lorebook/.test(tab)) category = "Lorebook";
+        else if (platform === "JanitorAI" && /script/.test(tab)) category = "Script";
+        else return;
+        const processed = new WeakSet();
+        const pageScroller = document.scrollingElement || document.documentElement;
+        let scroller = pageScroller, y = 0, bottomPasses = 0, count = 0;
+        for (let pass = 0; pass < 300; pass++) {
+            const scope = document.querySelector("main") || document.body;
+            const candidates = getPlatformAccordionCandidates(scope);
+            const trigger = candidates.find(el => {
+                if (processed.has(el)) return false;
+                const root = getPlatformAccordionRoot(el), title = getPlatformAccordionTitle(root, el);
+                if (!title) return false;
+                const entry = extractPlatformAccordionEntry(root, el, platform, category);
+                const identity = normalizeLoreIdentity(entry?.category || category) + "::" + normalizeLoreIdentity(title);
+                return !Object.values(store.fullLoreAndCharacters).some(item => item &&
+                    normalizeLoreIdentity(item.category || item.type) + "::" + normalizeLoreIdentity(item.name || item.title) === identity);
+            });
+            if (trigger) {
+                processed.add(trigger);
+                const root = getPlatformAccordionRoot(trigger);
+                try { if (root.scrollIntoView) root.scrollIntoView({ block: "center", behavior: "instant" }); } catch (e) {}
+                const previous = getVisibleModals();
+                try { if (trigger.matches("details")) trigger.open = true; else trigger.click(); } catch (e) {}
+                await sleep(140);
+                const panel = getVisibleModals().find(x => !previous.includes(x));
+                const entry = extractPlatformAccordionEntry(panel || root, trigger, platform, category);
+                if (entry) {
+                    upsertHydratedLoreEntry(entry);
+                    count++;
+                    if (statusCallback) statusCallback("⏳ " + platform + " " + category + ": " + count + " hydrated...");
+                }
+                if (panel) await closeVisibleModal(panel, sleep);
+                if (trigger.matches("details")) trigger.open = false;
+                else if (trigger.getAttribute("aria-expanded") === "true" || trigger.getAttribute("data-state") === "open") {
+                    try { trigger.click(); } catch (e) {}
+                    await sleep(100);
+                }
+                continue;
+            }
+            const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+            if (y < maxScroll) {
+                y = Math.min(maxScroll, y + Math.max(420, Math.floor(window.innerHeight * 0.8)));
+                scroller.scrollTo({ top: y, behavior: "instant" });
+                await sleep(160);
+                bottomPasses = 0;
+                continue;
+            }
+            if (bottomPasses++ < 2) { await sleep(180); continue; }
+            break;
+        }
+        scroller.scrollTo({ top: 0, behavior: "instant" });
+        pageScroller.scrollTo({ top: 0, behavior: "instant" });
+    }
+
+    async function paginateChatHistoryUpward(platform, sleep, statusCallback) {
+        if (!isChatPageCheck() || !["CharacterAI", "JanitorAI"].includes(platform)) return;
+        const candidates = Array.from(document.querySelectorAll("body *")).filter(el => {
+            if (!el || el.closest("[data-exporter-ui]")) return false;
+            const style = window.getComputedStyle(el);
+            return el.clientHeight > 100 && el.scrollHeight > el.clientHeight + 80 &&
+                /(auto|scroll)/.test((style.overflowY || "") + " " + (style.overflow || ""));
+        });
+        candidates.sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
+        const scroller = candidates[0] || document.scrollingElement || document.documentElement;
+        let stable = 0;
+        for (let pass = 0; pass < 60 && stable < 3; pass++) {
+            const height = scroller.scrollHeight;
+            const count = store.domChatTurns.length + store.domMessages.size + store.streamedMessages.length;
+            scroller.scrollTo({ top: 0, behavior: "instant" });
+            await sleep(320);
+            harvestDomChatMessages();
+            harvestDomImages(document.body);
+            const nextCount = store.domChatTurns.length + store.domMessages.size + store.streamedMessages.length;
+            if (scroller.scrollHeight > height || nextCount > count) {
+                stable = 0;
+                if (statusCallback) statusCallback("⏳ " + platform + " older chat history loaded...");
+            } else stable++;
+        }
+    }
+
 
     function detectExportTitle(snap) {
         if (store.detectedTitle && !isGenericTitle(store.detectedTitle)) {
