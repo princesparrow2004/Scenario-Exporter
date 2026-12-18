@@ -54,7 +54,7 @@ const platforms = [
     resolved: 'https://fictionlab.ai/image-cdn/characters/wayfinder.png'
   },
   {
-    name: 'AI Dungeon',
+    name: 'AIDungeon',
     host: 'play.aidungeon.com',
     url: 'https://play.aidungeon.com/adventure/ad-demo',
     asset: '/assets/wayfinder.png',
@@ -62,7 +62,7 @@ const platforms = [
     resolved: 'https://play.aidungeon.com/assets/wayfinder.png'
   },
   {
-    name: 'Character.AI',
+    name: 'CharacterAI',
     host: 'character.ai',
     url: 'https://character.ai/chat/ca-demo',
     asset: 'uploaded/wayfinder.png',
@@ -140,7 +140,7 @@ test('the common export payload retains all shared data sections', () => {
     'tabsData', 'scenarioRoot', 'apiPackets'
   ];
   for (const key of required) assert.ok(payload.includes(key), 'Missing payload section: ' + key);
-  assert.match(payload, /site:\\s*SITE\.name/);
+  assert.match(payload, /site:\s*SITE\.name/);
 });
 
 test('site matching does not silently fall through for any supported root host', () => {
