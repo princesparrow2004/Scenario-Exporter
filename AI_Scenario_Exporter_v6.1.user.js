@@ -1564,14 +1564,16 @@
             }
             return readHydrationField(lines, labels);
         };
-        const type = valueFor(["type", "category", "kind", "role", "world"]) || fallbackCategory;
+        const type = valueFor(["type", "category", "kind"]);
+        const role = valueFor(["role", "character role"]);
+        const world = valueFor(["world", "setting"]);
         const triggers = valueFor(["triggers?", "keys?", "keywords?"]);
         const body = valueFor(["entry", "description", "content", "lore", "text", "definition", "backstory", "personality"]) || lines.slice(1).join("\n");
         const notes = valueFor(["notes?", "author notes?", "creator notes?"]);
-        if (!body.trim() && !triggers && !notes) return null;
+        if (!body.trim() && !triggers && !notes && !role && !world) return null;
         return {
             name: title, title, category: String(type || fallbackCategory || "Lore").trim(),
-            type: type || fallbackCategory || "Lore",
+            type: type || role || world || fallbackCategory || "Lore", role, world,
             triggers: triggers ? triggers.split(/[,;\n]/).map(x => x.trim()).filter(Boolean) : [],
             keys: triggers ? triggers.split(/[,;\n]/).map(x => x.trim()).filter(Boolean) : [],
             description: body.trim(), content: body.trim(), entry: body.trim(), notes,
