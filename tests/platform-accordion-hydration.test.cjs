@@ -55,9 +55,11 @@ test('DreamGen role and world fixtures are captured as distinct categories', () 
     'The Glass Nebula', 'World: Outer Reach', 'Lore: A region of luminous dust and abandoned relay stations.',
     'Notes: The relay network predates the current star map.'
   ].join('\n'), 'The Glass Nebula'), {}, 'DreamGen', 'World');
-  assert.equal(role.category, 'Navigator');
+  assert.equal(role.category, 'Role');
+  assert.equal(role.role, 'Navigator');
   assert.match(role.description, /unstable nebula routes/);
-  assert.equal(world.category, 'Outer Reach');
+  assert.equal(world.category, 'World');
+  assert.equal(world.world, 'Outer Reach');
   assert.match(world.description, /abandoned relay stations/);
 });
 
