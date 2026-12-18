@@ -111,7 +111,8 @@ test('network interception hooks remain present and hydration is kept in the DOM
   assert.match(source, /XMLHttpRequest\.prototype\.open/);
   assert.match(source, /window\.fetch\s*=/);
   assert.match(source, /WebSocket/);
-  assert.match(source, /EventSource/);
+  assert.match(source, /text\/event-stream/);
+  assert.match(source, /reader\.read/);
   const hydration = source.indexOf('    function readHydrationField');
   const titleDetection = source.indexOf('    function detectExportTitle');
   assert.ok(hydration > 0 && titleDetection > hydration);
