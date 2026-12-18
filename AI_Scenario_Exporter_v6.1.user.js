@@ -1079,9 +1079,13 @@
     }
 
     async function scrollSinglePass(scroller, scopeRoot, isChatPage, label, statusCallback, sleep) {
-        const maxScroll = Math.min(scroller.scrollHeight, 45000);
+        // Re-read scrollHeight on every iteration: expanding lore/details can
+        // increase the page height while the scan is in progress. A one-time
+        // snapshot here silently skips the newly revealed lower sections.
+        const maxScrollLimit = 45000;
         const step = Math.max(450, Math.floor(window.innerHeight * 0.85));
-        for (let y = 0; y <= maxScroll; y += step) {
+        for (let y = 0; y <= Math.min(scroller.scrollHeight, maxScrollLimit); y += step) {
+            const maxScroll = Math.min(scroller.scrollHeight, maxScrollLimit);
             scroller.scrollTo({ top: y, behavior: "instant" });
             if (!isChatPage) await expandVisibleToggles(scopeRoot, sleep);
             harvestDomChatMessages();
