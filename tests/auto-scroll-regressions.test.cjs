@@ -35,7 +35,7 @@ function scrollHarness({ initialHeight, innerHeight = 1000, chat = false, expand
   );
   return {
     positions, scroller,
-    run: () => run(scroller, {}, chat, 'Test', () => {}, async () => {}),
+    run: () => run(scroller, { querySelectorAll: () => [] }, chat, 'Test', () => {}, async () => {}),
     counts: () => ({ expandCalls, messageHarvests, imageHarvests })
   };
 }
