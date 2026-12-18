@@ -1085,6 +1085,7 @@
         const maxScrollLimit = 45000;
         const step = Math.max(450, Math.floor(window.innerHeight * 0.85));
         for (let y = 0; y <= Math.min(scroller.scrollHeight, maxScrollLimit); y += step) {
+            const maxScroll = Math.min(scroller.scrollHeight, maxScrollLimit);
             scroller.scrollTo({ top: y, behavior: "instant" });
             if (!isChatPage) await expandVisibleToggles(scopeRoot, sleep);
             harvestDomChatMessages();
