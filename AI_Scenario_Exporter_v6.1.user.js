@@ -1173,6 +1173,109 @@
     }
 
 
+    async function autoScrollAndOpenEntries(statusCallback) {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        const isChatPage = isChatPageCheck();
+        await harvestIndexedDB();
+
+        // Check if we are on a multi-tab Scenario Creator/Editor (Details | Plot | Story | Characters | Lore | ... | Advanced)
+        const tabOrder = ["Details", "Plot", "Story", "Characters", "Lore", "Story Cards", "Locations", "World", "Rules", "Style", "Opening", "Settings", "Advanced"];
+        const foundTabs = tabOrder.map(name =>
+            Array.from(document.querySelectorAll("button, [role='tab'], a")).find(el =>
+                !el.closest("[data-exporter-ui]") &&
+                el.getBoundingClientRect().top < 200 &&
+                new RegExp("^" + name + "$", "i").test((el.innerText || "").trim())
+            )
+        ).filter(Boolean);
+
+        if (!isChatPage && foundTabs.length >= 2) {
+            const pageScroller = document.scrollingElement || document.documentElement;
+            for (const tab of foundTabs) {
+                const tabName = (tab.innerText || "").trim();
+                try { tab.click(); } catch (e) {}
+
+                // Wait for dynamically loaded tab content to settle before capturing.
+                // The readiness helper owns the entire bounded (~800ms) wait and exits
+                // early once content stabilizes; no separate fixed delay precedes it.
+                await waitForTabContentReady(sleep);
+                // Close any blocking popup modal if one appeared
+                for (const m of getVisibleModals()) await closeVisibleModal(m, sleep);
+                pageScroller.scrollTo({ top: 0, behavior: "instant" });
+                await scrollSinglePass(pageScroller, document.body, false, tabName, statusCallback, sleep);
+                if (SITE.name === "FictionLab" && /^Lore$/i.test(tabName)) {
+                    await hydrateFictionLabLoreTab(sleep, statusCallback);
+                }
+                // Capture the tab's actual content and structure without replacing prior data.
+                const snap = scrapeActiveView();
+                const hasContent = snap.rawText && snap.rawText.trim().length > 0
+                    || snap.images && snap.images.length > 0
+                    || snap.inputs && snap.inputs.length > 0
+                    || snap.textareas && snap.textareas.length > 0
+                    || snap.richEditors && snap.richEditors.length > 0;
+                if (hasContent && !store.tabsData[tabName]) {
+                    store.tabsData[tabName] = snap;
+                } else if (hasContent) {
+                    // Field-wise merge: combine useful information from multiple
+                    // snapshots instead of choosing one entire snapshot based on
+                    // rawText length. Never overwrite with empty/incomplete data.
+                    const prev = store.tabsData[tabName];
+                    store.tabsData[tabName] = {
+                        rawText: mergeTabsRawText(prev.rawText, snap.rawText),
+                        images: mergeTabsImages(prev.images, snap.images),
+                        inputs: mergeTabsFieldRecords(prev.inputs, snap.inputs),
+                        textareas: mergeTabsFieldRecords(prev.textareas, snap.textareas),
+                        richEditors: mergeTabsFieldRecords(prev.richEditors, snap.richEditors)
+                    };
+                }
+                // FIX: Wire modal content extraction into store.openedModalLore
+                for (const modal of getVisibleModals()) {
+                    const modalText = (modal.innerText || '').trim();
+                    if (modalText.length > 100 && !store.seenModalTexts.has(modalText)) {
+                        store.seenModalTexts.add(modalText);
+                        store.openedModalLore.push({
+                            title: tabName + ' Modal',
+                            content: modalText,
+                            timestamp: Date.now()
+                        });
+                    }
+                    await closeVisibleModal(modal, sleep);
+                }
+            }
+            await harvestIndexedDB();
+            return;
+        }
+
+        // Standard single-page / modal / chat scan
+        const scopeRoot = getActiveScopeRoot() || document.body;
+        const isModalScoped = !isChatPage && scopeRoot.matches && scopeRoot.matches("[role='dialog'], [aria-modal='true']");
+        let primaryScroller = document.scrollingElement || document.documentElement;
+        if (isModalScoped) {
+            const p = scopeRoot.parentElement;
+            if (p && p !== document.body && window.getComputedStyle(p).position === "fixed" && p.scrollHeight > p.clientHeight + 80) primaryScroller = p;
+            else if (scopeRoot.scrollHeight > scopeRoot.clientHeight + 80) primaryScroller = scopeRoot;
+        }
+
+        await scrollSinglePass(primaryScroller, scopeRoot, isChatPage, "Scanning", statusCallback, sleep);
+        if (isChatPage) {
+            primaryScroller.scrollTo({ top: primaryScroller.scrollHeight, behavior: "instant" });
+            harvestDomChatMessages();
+        }
+        // FIX: Wire modal content extraction into store.openedModalLore
+        for (const modal of getVisibleModals()) {
+            const modalText = (modal.innerText || '').trim();
+            if (modalText.length > 100 && !store.seenModalTexts.has(modalText)) {
+                store.seenModalTexts.add(modalText);
+                store.openedModalLore.push({
+                    title: 'Modal Content',
+                    content: modalText,
+                    timestamp: Date.now()
+                });
+            }
+            await closeVisibleModal(modal, sleep);
+        }
+        await harvestIndexedDB();
+    }
+
     // FictionLab's Lore tab exposes category-filtered card previews. IndexedDB can
     // contain only the first page, so hydrate remaining cards through their detail
     // panels without changing the normal scan path used by other platforms.
@@ -1392,109 +1495,6 @@
             pageScroller.scrollTo({ top: 0, behavior: "instant" });
             await sleep(100);
         }
-    }
-
-    async function autoScrollAndOpenEntries(statusCallback) {
-        const sleep = ms => new Promise(r => setTimeout(r, ms));
-        const isChatPage = isChatPageCheck();
-        await harvestIndexedDB();
-
-        // Check if we are on a multi-tab Scenario Creator/Editor (Details | Plot | Story | Characters | Lore | ... | Advanced)
-        const tabOrder = ["Details", "Plot", "Story", "Characters", "Lore", "Story Cards", "Locations", "World", "Rules", "Style", "Opening", "Settings", "Advanced"];
-        const foundTabs = tabOrder.map(name =>
-            Array.from(document.querySelectorAll("button, [role='tab'], a")).find(el =>
-                !el.closest("[data-exporter-ui]") &&
-                el.getBoundingClientRect().top < 200 &&
-                new RegExp("^" + name + "$", "i").test((el.innerText || "").trim())
-            )
-        ).filter(Boolean);
-
-        if (!isChatPage && foundTabs.length >= 2) {
-            const pageScroller = document.scrollingElement || document.documentElement;
-            for (const tab of foundTabs) {
-                const tabName = (tab.innerText || "").trim();
-                try { tab.click(); } catch (e) {}
-
-                // Wait for dynamically loaded tab content to settle before capturing.
-                // The readiness helper owns the entire bounded (~800ms) wait and exits
-                // early once content stabilizes; no separate fixed delay precedes it.
-                await waitForTabContentReady(sleep);
-                // Close any blocking popup modal if one appeared
-                for (const m of getVisibleModals()) await closeVisibleModal(m, sleep);
-                pageScroller.scrollTo({ top: 0, behavior: "instant" });
-                await scrollSinglePass(pageScroller, document.body, false, tabName, statusCallback, sleep);
-                if (SITE.name === "FictionLab" && /^Lore$/i.test(tabName)) {
-                    await hydrateFictionLabLoreTab(sleep, statusCallback);
-                }
-                // Capture the tab's actual content and structure without replacing prior data.
-                const snap = scrapeActiveView();
-                const hasContent = snap.rawText && snap.rawText.trim().length > 0
-                    || snap.images && snap.images.length > 0
-                    || snap.inputs && snap.inputs.length > 0
-                    || snap.textareas && snap.textareas.length > 0
-                    || snap.richEditors && snap.richEditors.length > 0;
-                if (hasContent && !store.tabsData[tabName]) {
-                    store.tabsData[tabName] = snap;
-                } else if (hasContent) {
-                    // Field-wise merge: combine useful information from multiple
-                    // snapshots instead of choosing one entire snapshot based on
-                    // rawText length. Never overwrite with empty/incomplete data.
-                    const prev = store.tabsData[tabName];
-                    store.tabsData[tabName] = {
-                        rawText: mergeTabsRawText(prev.rawText, snap.rawText),
-                        images: mergeTabsImages(prev.images, snap.images),
-                        inputs: mergeTabsFieldRecords(prev.inputs, snap.inputs),
-                        textareas: mergeTabsFieldRecords(prev.textareas, snap.textareas),
-                        richEditors: mergeTabsFieldRecords(prev.richEditors, snap.richEditors)
-                    };
-                }
-                // FIX: Wire modal content extraction into store.openedModalLore
-                for (const modal of getVisibleModals()) {
-                    const modalText = (modal.innerText || '').trim();
-                    if (modalText.length > 100 && !store.seenModalTexts.has(modalText)) {
-                        store.seenModalTexts.add(modalText);
-                        store.openedModalLore.push({
-                            title: tabName + ' Modal',
-                            content: modalText,
-                            timestamp: Date.now()
-                        });
-                    }
-                    await closeVisibleModal(modal, sleep);
-                }
-            }
-            await harvestIndexedDB();
-            return;
-        }
-
-        // Standard single-page / modal / chat scan
-        const scopeRoot = getActiveScopeRoot() || document.body;
-        const isModalScoped = !isChatPage && scopeRoot.matches && scopeRoot.matches("[role='dialog'], [aria-modal='true']");
-        let primaryScroller = document.scrollingElement || document.documentElement;
-        if (isModalScoped) {
-            const p = scopeRoot.parentElement;
-            if (p && p !== document.body && window.getComputedStyle(p).position === "fixed" && p.scrollHeight > p.clientHeight + 80) primaryScroller = p;
-            else if (scopeRoot.scrollHeight > scopeRoot.clientHeight + 80) primaryScroller = scopeRoot;
-        }
-
-        await scrollSinglePass(primaryScroller, scopeRoot, isChatPage, "Scanning", statusCallback, sleep);
-        if (isChatPage) {
-            primaryScroller.scrollTo({ top: primaryScroller.scrollHeight, behavior: "instant" });
-            harvestDomChatMessages();
-        }
-        // FIX: Wire modal content extraction into store.openedModalLore
-        for (const modal of getVisibleModals()) {
-            const modalText = (modal.innerText || '').trim();
-            if (modalText.length > 100 && !store.seenModalTexts.has(modalText)) {
-                store.seenModalTexts.add(modalText);
-                store.openedModalLore.push({
-                    title: 'Modal Content',
-                    content: modalText,
-                    timestamp: Date.now()
-                });
-            }
-            await closeVisibleModal(modal, sleep);
-        }
-        await harvestIndexedDB();
     }
 
     function detectExportTitle(snap) {
