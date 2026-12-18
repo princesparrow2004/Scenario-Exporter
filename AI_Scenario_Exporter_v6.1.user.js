@@ -369,19 +369,36 @@
 
     function mergeScenarioRootField(key, value, source) {
         if (isEmptyValue(value)) return;
-        const cur = store.scenarioRoot[key];
-        if (isEmptyValue(cur)) {
-            store.scenarioRoot[key] = value;
+        const current = store.scenarioRoot[key];
+        if (isEmptyValue(current)) { store.scenarioRoot[key] = value; return; }
+        if (typeof current === 'string' && typeof value === 'string') {
+            const oldText = current.trim(), newText = value.trim();
+            if (!oldText || newText === oldText || oldText.includes(newText)) return;
+            if (newText.includes(oldText)) store.scenarioRoot[key] = value;
             return;
         }
-        // Prefer richer non-empty captured data; never replace with empty/incomplete.
-        try {
-            const curLen = JSON.stringify(cur).length;
-            const newLen = JSON.stringify(value).length;
-            if (newLen > curLen) store.scenarioRoot[key] = value;
-        } catch (e) {
-            if (isEmptyValue(cur)) store.scenarioRoot[key] = value;
+        if (current && value && typeof current === 'object' && typeof value === 'object'
+            && !Array.isArray(current) && !Array.isArray(value)) {
+            const merged = { ...value, ...current };
+            for (const [field, nextValue] of Object.entries(value)) {
+                if (isEmptyValue(merged[field])) merged[field] = nextValue;
+                else if (typeof merged[field] === 'string' && typeof nextValue === 'string'
+                    && nextValue.trim().includes(merged[field].trim())) merged[field] = nextValue;
+            }
+            store.scenarioRoot[key] = merged;
+            return;
         }
+        if (Array.isArray(current) && Array.isArray(value)) {
+            const merged = [...current];
+            const seen = new Set(current.map(item => { try { return JSON.stringify(item); } catch (e) { return String(item); } }));
+            for (const item of value) {
+                let signature;
+                try { signature = JSON.stringify(item); } catch (e) { signature = String(item); }
+                if (!seen.has(signature)) { seen.add(signature); merged.push(item); }
+            }
+            store.scenarioRoot[key] = merged;
+        }
+        // Conflicting non-empty scalar values: preserve the first valid capture.
     }
 
     function captureScenarioRoot(obj, sourceLabel = '', depth = 0) {
@@ -981,51 +998,62 @@
 
     async function harvestIndexedDB() {
         const targetId = getTargetEntityId();
-        if (!targetId || typeof indexedDB === "undefined") return;
-        try {
-            const dbs = indexedDB.databases ? await indexedDB.databases() : [{ name: "localforage" }];
-            for (const dbInfo of dbs) {
-                if (!dbInfo || !dbInfo.name) continue;
-                await new Promise(resolve => {
-                    const req = indexedDB.open(dbInfo.name);
-                    req.onerror = () => resolve();
-                    req.onsuccess = () => {
-                        const db = req.result;
-                        const storeNames = Array.from(db.objectStoreNames || []);
-                        if (!storeNames.length) { db.close(); return resolve(); }
-                        let pending = storeNames.length;
-                        for (const sName of storeNames) {
-                            try {
-                                const tx = db.transaction(sName, "readonly");
-                                const os = tx.objectStore(sName);
-                                const getAllReq = os.getAll();
-                                getAllReq.onsuccess = () => {
-                                    const rows = getAllReq.result || [];
-                                    for (let i = 0; i < rows.length; i++) {
-                                        let val = rows[i];
-                                        if (typeof val === "string" && (val.startsWith("{") || val.startsWith("["))) {
-                                            try { val = JSON.parse(val); } catch (e) {}
-                                        }
-                                        if (val && typeof val === "object" && !val.scenarios && !val.results) {
-                                            try {
-                                                if (Array.isArray(val)) {
-                                                    const matched = val.filter(x => x && typeof x === "object" && JSON.stringify(x).toLowerCase().includes(targetId));
-                                                    if (matched.length) recordPacket("idb://" + dbInfo.name + "/" + sName + "/" + i, matched);
-                                                } else if (JSON.stringify(val).toLowerCase().includes(targetId)) {
-                                                    recordPacket("idb://" + dbInfo.name + "/" + sName + "/" + i, val);
-                                                }
-                                            } catch (e) {}
+        if (!targetId || typeof indexedDB === "undefined" || typeof indexedDB.databases !== "function") return;
+        let databases = [];
+        try { databases = await indexedDB.databases(); } catch (e) { return; }
+        for (const dbInfo of databases) {
+            if (!dbInfo || !dbInfo.name) continue;
+            await new Promise(resolve => {
+                let settled = false;
+                const finish = db => {
+                    if (settled) return;
+                    settled = true;
+                    try { if (db) db.close(); } catch (e) {}
+                    resolve();
+                };
+                let request;
+                try { request = indexedDB.open(dbInfo.name); } catch (e) { finish(); return; }
+                request.onerror = () => finish();
+                request.onblocked = () => finish();
+                request.onsuccess = () => {
+                    const db = request.result, names = Array.from(db.objectStoreNames || []);
+                    if (!names.length) { finish(db); return; }
+                    let pending = names.length;
+                    const storeDone = () => { if (--pending <= 0) finish(db); };
+                    for (const storeName of names) {
+                        try {
+                            const tx = db.transaction(storeName, "readonly");
+                            const cursorRequest = tx.objectStore(storeName).openCursor();
+                            let scanned = 0, done = false;
+                            const finishStore = () => { if (!done) { done = true; storeDone(); } };
+                            cursorRequest.onsuccess = () => {
+                                const cursor = cursorRequest.result;
+                                if (!cursor) { finishStore(); return; }
+                                scanned++;
+                                try {
+                                    let value = cursor.value;
+                                    if (typeof value === "string" && /^[\s]*[\[{]/.test(value)) {
+                                        try { value = JSON.parse(value); } catch (e) {}
+                                    }
+                                    if (value && typeof value === "object") {
+                                        const serialized = JSON.stringify(value);
+                                        if (serialized && serialized.length <= 5 * 1024 * 1024
+                                            && serialized.toLowerCase().includes(targetId)) {
+                                            recordPacket("idb://" + dbInfo.name + "/" + storeName + "/" + scanned, value);
                                         }
                                     }
-                                    if (--pending === 0) { db.close(); resolve(); }
-                                };
-                                getAllReq.onerror = () => { if (--pending === 0) { db.close(); resolve(); } };
-                            } catch (e) { if (--pending === 0) { db.close(); resolve(); } }
-                        }
-                    };
-                });
-            }
-        } catch (e) {}
+                                } catch (e) {}
+                                if (scanned >= 5000) { finishStore(); return; }
+                                try { cursor.continue(); } catch (e) { finishStore(); }
+                            };
+                            cursorRequest.onerror = finishStore;
+                            tx.onabort = finishStore;
+                            tx.onerror = finishStore;
+                        } catch (e) { storeDone(); }
+                    }
+                };
+            });
+        }
     }
 
     async function expandVisibleToggles(scopeRoot, sleep) {
@@ -1071,21 +1099,25 @@
     // content stabilizes, with a safe ~800ms timeout fallback. Avoids deep or
     // repeated DOM rescans and never polls while exporting.
     async function waitForTabContentReady(sleep) {
-        const maxPolls = 8; // ~800ms at 100ms cadence
-        const pollMs = 100;
-        let prevSignal = null;
+        const maxPolls = 30, pollMs = 100;
+        let previousSignal = null, stablePolls = 0;
         for (let i = 0; i < maxPolls; i++) {
             await sleep(pollMs);
             let signal = 0;
             try {
-                const fields = document.querySelectorAll('textarea, input, [contenteditable="true"], .ql-editor, .ProseMirror');
-                for (const f of fields) {
-                    if (f.closest && f.closest('[data-exporter-ui]')) continue;
-                    signal += (typeof f.value === 'string' ? f.value : (f.innerText || '')).length;
+                const root = getActiveScopeRoot() || document.body;
+                signal += root && root.innerText ? root.innerText.length : 0;
+                const fields = document.querySelectorAll('textarea, input:not([type="hidden"]), [contenteditable="true"], .ql-editor, .ProseMirror');
+                signal += fields.length * 17;
+                for (const field of fields) {
+                    if (field.closest && field.closest('[data-exporter-ui]')) continue;
+                    signal += (typeof field.value === 'string' ? field.value : (field.innerText || '')).length;
                 }
             } catch (e) {}
-            if (prevSignal !== null && signal === prevSignal) return;
-            prevSignal = signal;
+            if (signal === previousSignal) stablePolls++;
+            else stablePolls = 0;
+            previousSignal = signal;
+            if (stablePolls >= 3) return;
         }
     }
 
@@ -1116,20 +1148,22 @@
     // fields by label, and avoid duplicating the same field across captures.
     function mergeTabsFieldRecords(prev, snap) {
         const map = new Map();
-        for (const r of (prev || [])) {
-            if (r && typeof r.label === 'string' && r.label) map.set(r.label, r);
+        const isPositional = label => /^(?:input|textarea|rich_editor)_\d+$/i.test(label.trim());
+        const keyFor = record => {
+            const label = record.label.trim().toLowerCase().replace(/\s+/g, ' ');
+            return isPositional(label) ? label + "::" + String(record.value || '').trim() : label;
+        };
+        for (const record of (prev || [])) {
+            if (record && typeof record.label === 'string' && record.label.trim()) map.set(keyFor(record), { ...record });
         }
-        for (const r of (snap || [])) {
-            if (!r || typeof r.label !== 'string' || !r.label) continue;
-            const existing = map.get(r.label);
-            if (!existing) {
-                map.set(r.label, r);
-            } else {
-                const curVal = (existing.value || '').toString();
-                const newVal = (r.value || '').toString().trim();
-                if (!curVal.trim() && newVal) existing.value = r.value;
-                else if (newVal.length > curVal.trim().length) existing.value = r.value;
-            }
+        for (const record of (snap || [])) {
+            if (!record || typeof record.label !== 'string' || !record.label.trim()) continue;
+            const key = keyFor(record), existing = map.get(key);
+            if (!existing) { map.set(key, { ...record }); continue; }
+            const oldValue = String(existing.value || '').trim(), newValue = String(record.value || '').trim();
+            if (!oldValue && newValue) existing.value = record.value;
+            else if (newValue && newValue.includes(oldValue)) existing.value = record.value;
+            // Keep the first value when same-label captures conflict.
         }
         return Array.from(map.values());
     }
@@ -1382,7 +1416,8 @@
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
-                URL.revokeObjectURL(url);
+                // Give mobile browsers time to start the download before revoking the Blob URL.
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
                 btn.innerText = `✅ Saved ~${kb}KB (${imgCount}🖼)`;
             } finally {
                 isExporting = false;
