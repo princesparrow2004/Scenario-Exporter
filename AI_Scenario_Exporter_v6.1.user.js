@@ -1269,6 +1269,10 @@
             primaryScroller.scrollTo({ top: primaryScroller.scrollHeight, behavior: "instant" });
             harvestDomChatMessages();
             await paginateChatHistoryUpward(SITE.name, sleep, statusCallback);
+            if (SITE.name === "JanitorAI") {
+                await hydratePlatformAccordionTab(SITE.name, "Lorebook", sleep, statusCallback);
+                await hydratePlatformAccordionTab(SITE.name, "Script", sleep, statusCallback);
+            }
             primaryScroller.scrollTo({ top: primaryScroller.scrollHeight, behavior: "instant" });
             harvestDomChatMessages();
         }
