@@ -1,0 +1,19 @@
+name: Scenario Exporter tests
+
+on:
+  push:
+    branches:
+      - main
+      - 'audit/**'
+  pull_request:
+
+jobs:
+  node-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --check AI_Scenario_Exporter_v6.1.user.js
+      - run: node --test tests/*.test.cjs
