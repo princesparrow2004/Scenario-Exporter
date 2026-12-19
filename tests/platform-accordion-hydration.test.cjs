@@ -121,7 +121,7 @@ test('network interception hooks remain present and hydration is kept in the DOM
 });
 
 function accordionCandidateHelper() {
-  const start = source.indexOf('    function isPlatformAccordionCandidate');
+  const start = source.indexOf('    function readHydrationField');
   const end = source.indexOf('    function extractPlatformAccordionEntry', start);
   assert.ok(start >= 0 && end > start, 'platform candidate helpers exist');
   const context = {};
