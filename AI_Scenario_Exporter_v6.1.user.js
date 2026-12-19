@@ -1661,10 +1661,36 @@
         return out.join("\n").trim();
     }
 
+    function isPlatformAccordionCandidate(el) {
+        if (!el || typeof el.matches !== "function") return false;
+        // Only actual disclosure controls are eligible. Generic divs with a collapsed
+        // state, dropdown triggers, links, and arbitrary buttons are not accordion entries.
+        const controlSelector = "details:not([open]), button[aria-expanded='false'], [role='button'][aria-expanded='false'], button[data-state='closed'], [role='button'][data-state='closed'], button[data-collapsed='true'], [role='button'][data-collapsed='true']";
+        if (!el.matches(controlSelector)) return false;
+        if (el.closest("[data-exporter-ui], header, nav, [role='tablist'], [role='tab'], [role='menu'], [role='menuitem'], form, [class*='comment' i]")) return false;
+        if (el.getAttribute("aria-haspopup") || el.getAttribute("type") === "submit") return false;
+
+        const root = getPlatformAccordionRoot(el);
+        if (!root || typeof root.matches !== "function") return false;
+        // Require a card/entry/accordion-shaped container. A generic parent <div>
+        // is not enough evidence that this is lore or story-card content.
+        const rootSelector = "details, article, li, [data-testid*='accordion' i], [data-testid*='card' i], [data-testid*='story' i], [data-testid*='lore' i], [class*='accordion' i], [class*='story-card' i], [class*='lorebook-entry' i], [class*='lore-entry' i], [class*='card' i], [class*='entry' i]";
+        if (!root.matches(rootSelector)) return false;
+
+        const title = getPlatformAccordionTitle(root, el);
+        if (!title || title.length < 2 || title.length > 180) return false;
+        if (/^(?:more|more options|options|menu|open menu|actions|expand|collapse|expand all|collapse all|show more|show all|filters?|sort|search|add|add new|create|create new|new|generate|save|update|delete|remove|publish|submit|close|cancel|back|next|previous)$/i.test(title)) return false;
+
+        const text = String(root.innerText || root.textContent || "").trim();
+        return text.length > title.length + 2;
+    }
+
     function getPlatformAccordionCandidates(scope) {
-        return Array.from(scope.querySelectorAll("details:not([open]), [aria-expanded='false'], [data-state='closed'], [data-collapsed='true']"))
-            .filter(el => el && !el.closest("[data-exporter-ui], header, nav, [role='tablist'], [class*='comment' i]") &&
-                el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0);
+        const selector = "details:not([open]), button[aria-expanded='false'], [role='button'][aria-expanded='false'], button[data-state='closed'], [role='button'][data-state='closed'], button[data-collapsed='true'], [role='button'][data-collapsed='true']";
+        return Array.from(scope.querySelectorAll(selector)).filter(el =>
+            isPlatformAccordionCandidate(el) &&
+            el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0
+        );
     }
 
     function getPlatformAccordionRoot(trigger) {
