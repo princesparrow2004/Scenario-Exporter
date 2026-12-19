@@ -1679,7 +1679,9 @@
 
         const title = getPlatformAccordionTitle(root, el);
         if (!title || title.length < 2 || title.length > 180) return false;
-        if (/^(?:more|more options|options|menu|open menu|actions|expand|collapse|expand all|collapse all|show more|show all|filters?|sort|search|add|add new|create|create new|new|generate|save|update|delete|remove|publish|submit|close|cancel|back|next|previous)$/i.test(title)) return false;
+        const genericControlLabel = /^(?:more|more options|options|menu|open menu|actions|edit|delete|remove|save|update|publish|submit|expand|collapse|expand all|collapse all|show more|show all|filters?|sort|search|add|add new|create|create new|new|generate|close|cancel|back|next|previous|settings)$/i;
+        const controlLabel = String(el.getAttribute("aria-label") || el.innerText || el.textContent || "").trim().replace(/\s+/g, " ");
+        if (genericControlLabel.test(title) || genericControlLabel.test(controlLabel)) return false;
 
         const text = String(root.innerText || root.textContent || "").trim();
         return text.length > title.length + 2;
