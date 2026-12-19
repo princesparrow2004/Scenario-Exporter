@@ -1310,7 +1310,7 @@
         // navigation (including Settings/Layout) is never enough to activate clicks.
         const scenarioLabels = new Set(["details", "plot", "story", "characters", "roles", "lore", "lorebook", "story cards", "locations", "world", "opening"]);
         const candidates = Array.from(document.querySelectorAll("button, [role='tab'], a")).filter(el => {
-            if (!el || el.closest("[data-exporter-ui], a, nav, header, [role='menu'], [role='menuitem']") ||
+            if (!el || el.closest("[data-exporter-ui], a, nav, header, [role='menu'], [role='menuitem'], [role='dialog'], [aria-modal='true']") ||
                 el.getBoundingClientRect().top >= 200) return false;
             const label = String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase();
             if (!names.has(label)) return false;
@@ -1353,7 +1353,8 @@
         const tabOrder = ["Details", "Plot", "Story", "Characters", "Roles", "Lore", "Lorebook", "Script", "Story Cards", "Locations", "World", "Rules", "Style", "Opening", "Settings", "Advanced"];
         const foundTabs = getScenarioEditorTabs(tabOrder);
 
-        if (!isChatPage && foundTabs.length >= 2) {
+        // Never navigate scenario tabs underneath an already-open site dialog/paywall.
+        if (!isChatPage && foundTabs.length >= 2 && getVisibleModals().length === 0) {
             const pageScroller = document.scrollingElement || document.documentElement;
             for (const tab of foundTabs) {
                 const tabName = (tab.innerText || "").trim();
@@ -1459,7 +1460,9 @@
                     timestamp: Date.now()
                 });
             }
-            await closeVisibleModal(modal, sleep);
+            // A modal present on a single-page scan may belong to the website
+            // (subscription, payment, settings, layout). Read it if useful, but
+            // never close or dismiss it: this scan did not create it.
         }
         await harvestIndexedDB();
     }
@@ -1614,8 +1617,9 @@
         const processed = new Set();
         const pageScroller = document.scrollingElement || document.documentElement;
         for (const category of FICTIONLAB_LORE_CATEGORIES) {
-            const filter = Array.from(document.querySelectorAll("button, [role='button'], [role='tab'], [role='option']"))
-                .find(el => !el.closest("[data-exporter-ui]") &&
+            const loreScope = document.querySelector("main") || document.body;
+            const filter = Array.from(loreScope.querySelectorAll("button, [role='button'], [role='tab'], [role='option']"))
+                .find(el => !el.closest("[data-exporter-ui], header, nav, [role='dialog'], [aria-modal='true']") &&
                     normalizeLoreIdentity(el.innerText || el.textContent) === normalizeLoreIdentity(category));
             if (!filter) continue;
             if (!safeClick(filter, 'lore-filter')) continue;
