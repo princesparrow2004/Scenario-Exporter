@@ -23,7 +23,7 @@ function safetyHarness(options = {}) {
       name: 'FictionLab',
       clickPolicy: {
         allowClick: ['tab', 'lore-filter', 'lore-card', 'lore-entry', 'modal-close', 'expander'],
-        neverClick: []
+        neverClick: ['form-submit', 'logout-url', 'delete-url', 'checkout-url']
       }
     },
     DANGEROUS_CLICK_WORDS: /save|update|delete|remove|publish|submit|create|start|generate|send|post|confirm|log\s*out|sign\s*out|buy|upgrade|subscribe|clear|reset/i,
@@ -145,4 +145,35 @@ test('request warnings flag non-GET and edit endpoints', () => {
   h.noteRequest('GET', 'https://fictionlab.ai/api/edit-scenario?token=hidden', false);
   assert.equal(h.warnings.length, 2);
   assert.ok(h.warnings.every(w => !w.includes('hidden')));
+});
+
+test('each supported site has an independent click policy', () => {
+  const configCode = extract('function getSiteConfig()', 'const SITE = getSiteConfig();');
+  const getConfig = vm.runInNewContext(
+    '(function(hostname){' + configCode + '; return getSiteConfig();})',
+    {}
+  );
+  const hosts = [
+    ['fictionlab.ai', 'FictionLab'],
+    ['play.aidungeon.com', 'AIDungeon'],
+    ['character.ai', 'CharacterAI'],
+    ['janitorai.com', 'JanitorAI'],
+    ['dreamgen.com', 'DreamGen']
+  ];
+  const configs = hosts.map(([host, name]) => {
+    const config = getConfig(host);
+    assert.equal(config.name, name);
+    assert.ok(config.clickPolicy.allowClick.includes('tab'));
+    assert.ok(config.clickPolicy.allowClick.includes('lore-card'));
+    assert.ok(config.clickPolicy.neverClick.includes('form-submit'));
+    assert.ok(config.clickPolicy.neverClick.includes('delete-url'));
+    return config;
+  });
+  for (let i = 0; i < configs.length; i++) {
+    for (let j = i + 1; j < configs.length; j++) {
+      assert.notStrictEqual(configs[i].clickPolicy, configs[j].clickPolicy);
+      assert.notStrictEqual(configs[i].clickPolicy.allowClick, configs[j].clickPolicy.allowClick);
+      assert.notStrictEqual(configs[i].clickPolicy.neverClick, configs[j].clickPolicy.neverClick);
+    }
+  }
 });
