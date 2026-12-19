@@ -22,12 +22,12 @@
     function getSiteConfig() {
         const host = window.location.hostname.toLowerCase();
         // Policies are independent per site. No unverified site selectors are assumed.
-        if (host.includes('fictionlab')) return { name: 'FictionLab', label: '⬇ Full Export', color: '#f97316', cdnBase: 'https://fictionlab.ai/image-cdn/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: [] /* TODO: add verified FictionLab-specific exclusions only */ } };
-        if (host.includes('aidungeon')) return { name: 'AIDungeon', label: '⬇ AID Export', color: '#eab308', cdnBase: '', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: [] /* TODO: add verified AI Dungeon-specific exclusions only */ } };
-        if (host.includes('character.ai')) return { name: 'CharacterAI', label: '⬇ CAI Export', color: '#3b82f6', cdnBase: 'https://characterai.io/i/400/static/avatars/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: [] /* TODO: add verified Character.AI-specific exclusions only */ } };
-        if (host.includes('janitorai')) return { name: 'JanitorAI', label: '⬇ JAI Export', color: '#a855f7', cdnBase: 'https://ella.janitorai.com/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: [] /* TODO: add verified JanitorAI-specific exclusions only */ } };
-        if (host.includes('dreamgen')) return { name: 'DreamGen', label: '⬇ DG Export', color: '#10b981', cdnBase: '', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: [] /* TODO: add verified DreamGen-specific exclusions only */ } };
-        return { name: 'AISite', label: '⬇ Full Export', color: '#f97316', cdnBase: '', clickPolicy: { allowClick: ['tab','modal-close'], neverClick: [] /* TODO: unknown platform; no exploratory selectors */ } };
+        if (host.includes('fictionlab')) return { name: 'FictionLab', label: '⬇ Full Export', color: '#f97316', cdnBase: 'https://fictionlab.ai/image-cdn/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: add verified FictionLab-specific exclusions only */ } };
+        if (host.includes('aidungeon')) return { name: 'AIDungeon', label: '⬇ AID Export', color: '#eab308', cdnBase: '', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: add verified AI Dungeon-specific exclusions only */ } };
+        if (host.includes('character.ai')) return { name: 'CharacterAI', label: '⬇ CAI Export', color: '#3b82f6', cdnBase: 'https://characterai.io/i/400/static/avatars/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: add verified Character.AI-specific exclusions only */ } };
+        if (host.includes('janitorai')) return { name: 'JanitorAI', label: '⬇ JAI Export', color: '#a855f7', cdnBase: 'https://ella.janitorai.com/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: add verified JanitorAI-specific exclusions only */ } };
+        if (host.includes('dreamgen')) return { name: 'DreamGen', label: '⬇ DG Export', color: '#10b981', cdnBase: '', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: add verified DreamGen-specific exclusions only */ } };
+        return { name: 'AISite', label: '⬇ Full Export', color: '#f97316', cdnBase: '', clickPolicy: { allowClick: ['tab','modal-close'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: unknown platform; no exploratory selectors */ } };
     }
 
     const SITE = getSiteConfig();
@@ -234,11 +234,20 @@
         const attrs = Array.from(el.attributes || []).map(a => String(a.value || '')).join(' ');
         const descriptor = [el.innerText, el.textContent, el.getAttribute?.('aria-label'), el.getAttribute?.('title'), el.id, el.className, attrs].join(' ');
         const urlText = href + ' ' + formAction;
-        const formSubmit = type === 'submit' || type === 'image' ||
+        const neverClick = new Set(policy.neverClick || []);
+        const formSubmit = neverClick.has('form-submit') && (
+            type === 'submit' || type === 'image' ||
             (tag === 'button' && el.closest?.('form') && (!type || type === 'submit')) ||
-            Boolean(formAction);
-        const dangerousUrl = /(?:logout|log-out|signout|sign-out|delete|checkout)(?:[/?#._\s-]|$)/i.test(urlText);
-        const dangerousAttributes = policy.neverClick.some(rule => rule && descriptor.toLowerCase().includes(String(rule).toLowerCase()));
+            Boolean(formAction)
+        );
+        const dangerousUrl = (
+            (neverClick.has('logout-url') && /(?:logout|log-out|signout|sign-out)(?:[/?#._\s-]|$)/i.test(urlText)) ||
+            (neverClick.has('delete-url') && /delete(?:[/?#._\s-]|$)/i.test(urlText)) ||
+            (neverClick.has('checkout-url') && /checkout(?:[/?#._\s-]|$)/i.test(urlText))
+        );
+        const dangerousAttributes = policy.neverClick.some(rule =>
+            String(rule).startsWith('attribute:') && descriptor.toLowerCase().includes(String(rule).slice(10).toLowerCase())
+        );
         if (formSubmit || dangerousUrl || dangerousAttributes) {
             logClick(el, kind, 'blocked-by-safety-rule');
             return false;
@@ -1922,6 +1931,9 @@
         btn.addEventListener('click', async () => {
             if (btn.dataset.busy === '1') return;
             btn.dataset.busy = '1';
+            clickLog.length = 0;
+            requestWarnings.clear();
+            store.warnings = [];
             isExporting = true;
             try {
                 await autoScrollAndOpenEntries((msg) => { btn.innerText = msg; });
