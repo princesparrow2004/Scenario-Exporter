@@ -132,3 +132,20 @@ test('scenario tab scan never closes pre-existing website settings or layout dia
   assert.doesNotMatch(code, /for \(const modal of getVisibleModals\(\)\)\s*\{/);
   assert.doesNotMatch(code, /for \(const m of getVisibleModals\(\)\) await closeVisibleModal/);
 });
+
+
+test('single-page scan never closes or dismisses a pre-existing site modal', () => {
+  const start = source.indexOf('async function autoScrollAndOpenEntries(');
+  const end = source.indexOf('// FictionLab\'s Lore tab', start);
+  const code = source.slice(start, end);
+  assert.match(code, /if \(!isChatPage && foundTabs\.length >= 2 && getVisibleModals\(\)\.length === 0\)/);
+  assert.match(code, /never close or dismiss it/);
+  assert.doesNotMatch(code, /for \(const modal of getVisibleModals\(\)\)\s*\{[\s\S]*?closeVisibleModal\(modal, sleep\)/);
+});
+
+test('scenario tab discovery ignores controls inside site dialogs and paywalls', () => {
+  const start = source.indexOf('function getScenarioEditorTabs(');
+  const end = source.indexOf('async function autoScrollAndOpenEntries(', start);
+  const code = source.slice(start, end);
+  assert.match(code, /\[role='dialog'\], \[aria-modal='true'\]/);
+});
