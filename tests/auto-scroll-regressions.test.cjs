@@ -122,3 +122,13 @@ test('automatic tab discovery accepts a verified scenario tablist including its 
   const getTabs = scenarioTabHelper([details, lore, settings]);
   assert.deepEqual(Array.from(getTabs(['Details', 'Lore', 'Settings'])), [details, lore, settings]);
 });
+
+test('scenario tab scan never closes pre-existing website settings or layout dialogs', () => {
+  const start = source.indexOf('async function autoScrollAndOpenEntries(');
+  const end = source.indexOf('// Lightweight readiness poll for tab content.', start);
+  const code = source.slice(start, end);
+  assert.match(code, /const modalsBeforeTab = new Set\(getVisibleModals\(\)\)/);
+  assert.match(code, /getVisibleModals\(\)\.filter\(candidate => !modalsBeforeTab\.has\(candidate\)\)/);
+  assert.doesNotMatch(code, /for \(const modal of getVisibleModals\(\)\)\s*\{/);
+  assert.doesNotMatch(code, /for \(const m of getVisibleModals\(\)\) await closeVisibleModal/);
+});
