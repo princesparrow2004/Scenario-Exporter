@@ -268,7 +268,7 @@
     function noteRequest(method, rawUrl, blocked = false) {
         const url = sanitizeRecordedUrl(rawUrl);
         const upperMethod = String(method || 'GET').toUpperCase();
-        const editEndpoint = /\/api\/[^?#]*(?:edit|save|update)(?:[/?#]|$)/i.test(String(rawUrl || ''));
+        const editEndpoint = /(?:\/api\/edit-scenario(?:[/?#]|$)|\/api\/[^/?#]*(?:edit|save|update)[^/?#]*(?:[/?#]|$))/i.test(String(rawUrl || ''));
         const warning = blocked
             ? 'Blocked during export: ' + upperMethod + ' ' + url
             : (upperMethod !== 'GET' || editEndpoint)
