@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const source = fs.readFileSync(require('node:path').join(__dirname, '..', 'AI_Scenario_Exporter_v6.2.user.js'), 'utf8');
+const source = fs.readFileSync(require('node:path').join(__dirname, '..', 'AI_Scenario_Exporter_v6.1.user.js'), 'utf8');
 
 test('export payload retains the scenarioRoot contract consumed by both import routes', () => {
   assert.match(source, /scenarioRoot:\s*store\.scenarioRoot/);
