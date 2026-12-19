@@ -828,7 +828,7 @@
 
     const origFetch = window.fetch;
     window.fetch = async function (...args) {
-        const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+        const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || args[0]?.href || '');
         const method = (args[1]?.method || (args[0] && typeof args[0] === 'object' ? args[0].method : '') || 'GET').toUpperCase();
         if (isExporting) {
             const blocked = shouldBlockDuringExport(url);
