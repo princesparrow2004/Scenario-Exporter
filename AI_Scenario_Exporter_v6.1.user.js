@@ -12,8 +12,8 @@
 // @match        *://*.dreamgen.com/*
 // @run-at       document-start
 // @grant        none
-// @updateURL    https://raw.githubusercontent.com/princesparrow2004/Scenario-Exporter/main/AI_Scenario_Exporter_v6.1.user.js
-// @downloadURL  https://raw.githubusercontent.com/princesparrow2004/Scenario-Exporter/main/AI_Scenario_Exporter_v6.1.user.js
+// Note: Re-enable @updateURL/@downloadURL once you push v6.2 to GitHub.
+// @no-auto-update-placeholder
 // ==/UserScript==
 
 (function () {
@@ -22,18 +22,27 @@
     function getSiteConfig() {
         const host = window.location.hostname.toLowerCase();
         // Policies are independent per site. No unverified site selectors are assumed.
-        if (host.includes('fictionlab')) return { name: 'FictionLab', label: '⬇ Full Export', color: '#f97316', cdnBase: 'https://fictionlab.ai/image-cdn/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: add verified FictionLab-specific exclusions only */ } };
-        if (host.includes('aidungeon')) return { name: 'AIDungeon', label: '⬇ AID Export', color: '#eab308', cdnBase: '', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: add verified AI Dungeon-specific exclusions only */ } };
-        if (host.includes('character.ai')) return { name: 'CharacterAI', label: '⬇ CAI Export', color: '#3b82f6', cdnBase: 'https://characterai.io/i/400/static/avatars/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: add verified Character.AI-specific exclusions only */ } };
-        if (host.includes('janitorai')) return { name: 'JanitorAI', label: '⬇ JAI Export', color: '#a855f7', cdnBase: 'https://ella.janitorai.com/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: add verified JanitorAI-specific exclusions only */ } };
-        if (host.includes('dreamgen')) return { name: 'DreamGen', label: '⬇ DG Export', color: '#10b981', cdnBase: '', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: add verified DreamGen-specific exclusions only */ } };
-        return { name: 'AISite', label: '⬇ Full Export', color: '#f97316', cdnBase: '', clickPolicy: { allowClick: ['tab','modal-close'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] /* TODO: unknown platform; no exploratory selectors */ } };
+        if (host.includes('fictionlab')) return { name: 'FictionLab', label: '⬇ Full Export', color: '#f97316', cdnBase: 'https://fictionlab.ai/image-cdn/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','modal-close'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] } };
+        if (host.includes('aidungeon')) return { name: 'AIDungeon', label: '⬇ AID Export', color: '#eab308', cdnBase: '', clickPolicy: { allowClick: ['tab','lore-entry','modal-close'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] } };
+        if (host.includes('character.ai')) return { name: 'CharacterAI', label: '⬇ CAI Export', color: '#3b82f6', cdnBase: 'https://characterai.io/i/400/static/avatars/', clickPolicy: { allowClick: ['tab','modal-close'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] } };
+        if (host.includes('janitorai')) return { name: 'JanitorAI', label: '⬇ JAI Export', color: '#a855f7', cdnBase: 'https://ella.janitorai.com/', clickPolicy: { allowClick: ['tab','lore-entry','modal-close'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] } };
+        if (host.includes('dreamgen')) return { name: 'DreamGen', label: '⬇ DG Export', color: '#10b981', cdnBase: '', clickPolicy: { allowClick: ['tab','lore-entry','modal-close'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] } };
+        return { name: 'AISite', label: '⬇ Full Export', color: '#f97316', cdnBase: '', clickPolicy: { allowClick: ['modal-close'], neverClick: ['form-submit','logout-url','delete-url','checkout-url'] } };
     }
 
     const SITE = getSiteConfig();
+    // Master switch for ALL active auto-open clicks (tabs, lore filters, lore cards, accordions).
+    // Set to false for pure scroll + passive API/IndexedDB/DOM export with zero UI clicking.
+    const ENABLE_AUTO_OPEN_HYDRATION = true;
     const ENABLE_EXPLORATORY_CLICKS = false;
     const DRY_RUN = false;
     const DANGEROUS_CLICK_WORDS = /save|update|delete|remove|publish|submit|create|start|generate|send|post|confirm|log\s*out|sign\s*out|buy|upgrade|subscribe|clear|reset/i;
+    const PAYWALL_OR_CHECKOUT_WORDS = /\b(?:upgrade|subscribe|subscription|auto-?renew|billing(?:\s+cycle)?|payment(?:\s+methods?)?|continue\s+payment|card\s+payment|gift\s*code|redeem|promo\s*code|coupon|google\s*play|app\s*store|apple\s*pay|paypal|stripe|checkout|purchase|membership|monthly\s+plan|annual\s+plan|best\s+value|get\s+(?:plus|ultra|pro|mythic|legend|champion)(?:\s+tier)?|plus\s+tier|ultra\s+tier|c\.ai\+(?!\w)|character\.ai\+(?!\w)|alternative\s+methods|manage\s+billing|manage\s+subscription|buy\s+(?:credits?|scales?|tokens?)|log\s*in|log\s*out|sign\s*in|sign\s*up|sign\s*out|delete\s+account|account\s+settings|api\s*key|proxy\s+settings|cookie\s+settings|privacy\s+policy|terms\s+of\s+service)(?!\w)|[$€£₹]\s*\d+(?:\.\d{2})?\s*\/\s*mo/i;
+    const GENERIC_NON_LORE_BUTTON_WORDS = /^(?:upgrade|get\s+(?:plus|ultra|pro|c\.ai\+|mythic|legend|champion).*|plus\s+tier|ultra\s+tier|c\.ai\+|try\s+c\.ai\+|back|next|prev|previous|close|cancel|save|edit|delete|remove|add|new|create|create\s+new|submit|confirm|continue|done|ok|apply|reset|clear|filter|filters|sort|search|more|more\s+options|options|menu|settings|help|support|faq|share|copy|report|like|follow|unfollow|favorite|bookmark|play|chat|start|start\s+chat|remix|duplicate|publish|unpublish|download|export|import|load\s+more|show\s+more|view\s+all|show\s+all|expand|collapse|sign\s+in|sign\s+up|log\s+in|log\s+out|subscribe|redeem|back\s+to\s+.*|continue\s+payment|more\s+payment\s+methods|gift\s+code|google\s+play|monthly\s+plan|annual\s+plan|unlock|try\s+now|learn\s+more|manage\s+subscription|manage\s+billing|accept|accept\s+all|reject\s+all|got\s+it|dismiss|skip|\?|×|✕)$/i;
+    const NON_SCENARIO_URL_PATH = /^\/(?:$|home|explore|discover|trending|popular|feed|pricing|plans|billing|checkout|subscribe|upgrade|account|settings|profile|notifications|login|signin|sign-in|signup|sign-up|logout|terms|privacy|help|support|faq|docs|blog|changelog|leaderboard|search|tags|my-?account|subscriptions?|membership)(?:\/|$)/i;
+    const SCENARIO_URL_PATH = /\/(?:edit-scenario|edit-character|create-scenario|scenario|scenarios|character|characters|adventure|adventures|world|worlds|story|stories|role-play|lore|lorebook|story-cards|edit|bot|bots|play|chat2?|chats)(?:\/|$)/i;
+    const RISKY_NAV_URL_PART = /(?:logout|log-out|signout|sign-out|login|log-in|signin|sign-in|signup|sign-up|checkout|billing|subscribe|subscription|upgrade|pricing|payment|membership|account|settings|profile|notifications|privacy|terms|support|help|faq)(?:[/?#._\s-]|$)/i;
+    const NON_LORE_CONTAINER_SELECTOR = "[data-exporter-ui], header, nav, footer, aside, form, [role='tablist'], [role='dialog'], [aria-modal='true'], [role='alertdialog'], [role='menu'], [role='menuitem'], [role='listbox'], [class*='modal' i], [class*='paywall' i], [class*='pricing' i], [class*='upgrade' i], [class*='billing' i], [class*='subscription' i], [class*='banner' i], [class*='toast' i], [class*='popover' i]";
     const INITIAL_PAGE_URL = window.location.href;
     const recentRawPackets = [];
     const clickLog = [];
@@ -219,40 +228,91 @@
         return entry;
     }
 
-    // Central interaction firewall. Exporter-driven clicks must be tied to
-    // verified scenario UI; page-wide controls are never eligible.
-    var exporterOwnedModals = new WeakSet();
+    let exportStartPathname = null;
 
-    function isVerifiedScenarioTabTarget(el) {
-        if (!el || !el.matches) return false;
-        if (el.closest("[data-exporter-ui], header, nav, [role='dialog'], [aria-modal='true']")) return false;
-        const labels = new Set(["details", "plot", "story", "characters", "roles", "lore", "lorebook", "story cards", "locations", "world", "opening"]);
-        const group = el.closest("[role='tablist']") || el.parentElement;
-        if (!group) return false;
-        const groupLabels = Array.from(group.querySelectorAll("button, [role='tab'], a"))
-            .map(node => String(node.innerText || node.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase());
-        return groupLabels.filter(label => labels.has(label)).length >= 2 &&
-            labels.has(String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase()) &&
-            groupLabels.some(label => label === "details" || label === "plot" || label === "characters" || label === "lore" || label === "lorebook" || label === "story cards" || label === "locations" || label === "world" || label === "opening");
+    function isScenarioOrEntityPage() {
+        try {
+            const path = window.location.pathname || '/';
+            if (NON_SCENARIO_URL_PATH.test(path)) return false;
+            return Boolean(getTargetEntityId()) || SCENARIO_URL_PATH.test(path);
+        } catch (e) {
+            return false;
+        }
     }
 
+    function didRouteDrift() {
+        return exportStartPathname !== null && window.location.pathname !== exportStartPathname;
+    }
+
+    function isPaywallOrSiteModal(panel) {
+        if (!panel) return false;
+        const text = String(panel.innerText || panel.textContent || '');
+        if (!text.trim()) return false;
+        const strongHits = /\b(?:select\s+billing\s+cycle|alternative\s+methods|continue\s+payment|more\s+payment\s+methods|back\s+to\s+card\s+payment|get\s+(?:plus|ultra|pro|mythic|legend|champion)\s+tier|upgrade\s+to\s+(?:c\.ai\+(?!\w)|character\.ai\+(?!\w)|(?:plus|ultra|pro|mythic|legend|champion)\b)|auto-?renew|billed\s+(?:every|monthly|annually|yearly)|monthly\s+plan|annual\s+plan|cancel\s+anytime|free\s+month\s+to\s+gift|redeem\s+it\s+here|gift\s+codes?\s+look\s+like|continue\s+your\s+(?:plus|ultra)\s+tier\s+subscription|manage\s+(?:your\s+)?(?:subscription|billing)|card\s+number|cookie\s+(?:preferences|settings|consent)|sign\s+in\s+to\s+continue|log\s+in\s+to\s+continue|create\s+an?\s+account\s+to|reverse\s+proxy\s+url|openai\s+api\s+key|generation\s+settings)\b|[$€£₹]\s*\d+(?:\.\d{2})?\s*\/\s*mo(?:nth)?\b/i;
+        if (strongHits.test(text)) return true;
+        const weakPatterns = [
+            /\b(?:plus|ultra|pro|mythic|legend|champion)\s+tier\b/i,
+            /\bc\.ai\+(?!\w)/i,
+            /\bsubscription\b/i,
+            /\bmembership\b/i,
+            /\bupgrade\b/i,
+            /\bbilling\b/i,
+            /\bgift\s+code\b/i,
+            /\bpromo\s+code\b/i,
+            /\bpayment\b/i,
+            /\bcheckout\b/i,
+            /\bgoogle\s+play\b/i,
+            /\bbest\s+value\b/i,
+            /\bapi\s+key\b/i,
+            /\bprivacy\s+policy\b/i,
+            /\bterms\s+of\s+service\b/i
+        ];
+        return weakPatterns.filter(re => re.test(text)).length >= 2;
+    }
+
+    function hasOpenPaywallModal() {
+        try {
+            return getFictionLabLorePanels().some(isPaywallOrSiteModal);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function isVerifiedScenarioTabTarget(el) {
+        if (!el || !el.matches || el.closest("[data-exporter-ui], header, nav, footer, aside, form, [role='menu'], [role='menuitem']")) return false;
+        const labels = new Set(["details", "plot", "story", "characters", "roles", "lore", "lorebook", "story cards", "locations", "world", "opening"]);
+        const label = String(el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").toLowerCase();
+        if (!labels.has(label)) return false;
+        const group = el.closest("[role='tablist']") || el.parentElement;
+        if (!group) return false;
+        const groupLabels = Array.from(group.querySelectorAll("button, [role='tab']"))
+            .map(node => String(node.innerText || node.textContent || "").trim().replace(/\s+/g, " ").toLowerCase());
+        return groupLabels.filter(value => labels.has(value)).length >= 2;
+    }
+
+    // Final interaction firewall: discovery may be broad enough to find scenario
+    // controls, but a click is allowed only when the target itself is verified.
     function isScenarioInteractionTarget(el, kind) {
-        if (!el || !el.closest) return false;
-        if (el.closest("[data-exporter-ui], header, nav, [role='menu'], [role='menuitem'], [aria-haspopup], form, [class*='comment' i], [class*='recommend' i], [class*='subscription' i], [class*='payment' i], [class*='checkout' i], [class*='billing' i]")) return false;
+        if (!el || !el.closest || el.closest("[data-exporter-ui], header, nav, footer, aside, form, [role='menu'], [role='menuitem'], [class*='comment' i], [class*='recommend' i], [class*='subscription' i], [class*='payment' i], [class*='checkout' i], [class*='billing' i], [class*='settings' i], [class*='account' i], [class*='profile' i]")) return false;
         if (kind === "tab") return isVerifiedScenarioTabTarget(el);
         if (kind === "modal-close") {
-            const modal = el.closest("[role='dialog'], [aria-modal='true']");
-            return Boolean(modal && exporterOwnedModals.has(modal));
+            const modal = el.closest("[role='dialog'], [aria-modal='true'], [role='alertdialog'], [class*='modal' i]");
+            if (!modal || isPaywallOrSiteModal(modal)) return false;
+            const closeLabel = String(el.getAttribute("aria-label") || el.getAttribute("title") || el.innerText || el.textContent || "").trim();
+            const scenarioContent = /(?:lore|story card|scenario|character|world info|location|plot|opening)/i.test(String(modal.innerText || modal.textContent || ""));
+            return scenarioContent && /^(?:close|×|✕|✖|done|back)$/i.test(closeLabel);
         }
-        const main = el.closest("main") || null;
-        if (!main || el.closest("[role='dialog'], [aria-modal='true']")) return false;
-        if (kind === "lore-filter") return true; // caller resolves exact known lore-category labels inside main
+        const main = el.closest("main");
+        if (!main || el.closest("[role='dialog'], [aria-modal='true'], [role='alertdialog']")) return false;
+        if (kind === "lore-filter") {
+            const label = String(el.innerText || el.textContent || el.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ");
+            return /^(?:all|lore|lorebook|story cards?|characters?|locations?|world|plot|entries|items)$/i.test(label);
+        }
         if (kind === "lore-card") {
             return Boolean(el.closest("[class*='lore' i], [data-testid*='lore' i], [class*='story-card' i], [data-testid*='story-card' i]"));
         }
-        // Accordion hydration and generic expanders must pass the semantic
-        // disclosure/card test; ordinary buttons are not eligible.
-        return (kind === "lore-entry" || kind === "expander") && isPlatformAccordionCandidate(el);
+        if (kind === "lore-entry" || kind === "expander") return isPlatformAccordionCandidate(el);
+        return false;
     }
 
     function safeClick(el, kind = 'expander') {
@@ -272,7 +332,12 @@
         const href = String(el.getAttribute?.('href') || el.href || '');
         const formAction = String(el.getAttribute?.('formaction') || '');
         const attrs = Array.from(el.attributes || []).map(a => String(a.value || '')).join(' ');
-        const descriptor = [el.innerText, el.textContent, el.getAttribute?.('aria-label'), el.getAttribute?.('title'), el.id, el.className, attrs].join(' ');
+        const actionLabel = [el.innerText, el.textContent, el.getAttribute?.('aria-label'), el.getAttribute?.('title'), el.getAttribute?.('data-testid'), href, formAction]
+            .map(v => String(v || '').trim())
+            .filter(Boolean)
+            .join(' ')
+            .slice(0, 320);
+        const descriptor = [actionLabel, el.id, el.className, attrs].join(' ');
         const urlText = href + ' ' + formAction;
         const neverClick = new Set(policy.neverClick || []);
         const formSubmit = neverClick.has('form-submit') && (
@@ -281,9 +346,9 @@
             Boolean(formAction)
         );
         const dangerousUrl = (
-            (neverClick.has('logout-url') && /(?:logout|log-out|signout|sign-out)(?:[/?#._\s-]|$)/i.test(urlText)) ||
+            (neverClick.has('logout-url') && RISKY_NAV_URL_PART.test(urlText)) ||
             (neverClick.has('delete-url') && /delete(?:[/?#._\s-]|$)/i.test(urlText)) ||
-            (neverClick.has('checkout-url') && /checkout(?:[/?#._\s-]|$)/i.test(urlText))
+            (neverClick.has('checkout-url') && /(?:checkout|billing|subscribe|upgrade|pricing|payment|membership)(?:[/?#._\s-]|$)/i.test(urlText))
         );
         const dangerousAttributes = policy.neverClick.some(rule =>
             String(rule).startsWith('attribute:') && descriptor.toLowerCase().includes(String(rule).slice(10).toLowerCase())
@@ -291,6 +356,59 @@
         if (formSubmit || dangerousUrl || dangerousAttributes) {
             logClick(el, kind, 'blocked-by-safety-rule');
             return false;
+        }
+        if (el.disabled || el.getAttribute?.('aria-disabled') === 'true') {
+            logClick(el, kind, 'blocked-disabled');
+            return false;
+        }
+        if (kind !== 'modal-close') {
+            if (!ENABLE_AUTO_OPEN_HYDRATION && (kind === 'tab' || kind === 'lore-filter' || kind === 'lore-card' || kind === 'lore-entry')) {
+                logClick(el, kind, 'disabled-by-hydration-switch');
+                return false;
+            }
+            if ((kind === 'tab' || kind === 'lore-filter' || kind === 'lore-card' || kind === 'lore-entry') && !isScenarioOrEntityPage()) {
+                logClick(el, kind, 'blocked-non-scenario-page');
+                return false;
+            }
+            if (didRouteDrift()) {
+                logClick(el, kind, 'blocked-route-changed');
+                return false;
+            }
+            if (hasOpenPaywallModal()) {
+                logClick(el, kind, 'blocked-paywall-open');
+                return false;
+            }
+            if (el.closest?.("[role='dialog'], [aria-modal='true'], [role='alertdialog']")) {
+                logClick(el, kind, 'blocked-inside-dialog');
+                return false;
+            }
+            if (PAYWALL_OR_CHECKOUT_WORDS.test(actionLabel)) {
+                logClick(el, kind, 'blocked-by-paywall-word-list');
+                return false;
+            }
+            if (kind === 'lore-card' || kind === 'lore-entry' || kind === 'lore-filter') {
+                if (el.closest?.(NON_LORE_CONTAINER_SELECTOR) || el.getAttribute?.('aria-haspopup')) {
+                    logClick(el, kind, 'blocked-non-lore-container');
+                    return false;
+                }
+                if (kind !== 'lore-filter') {
+                    const conciseText = String(el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
+                    if (GENERIC_NON_LORE_BUTTON_WORDS.test(conciseText) || GENERIC_NON_LORE_BUTTON_WORDS.test(String(el.getAttribute?.('aria-label') || '').trim())) {
+                        logClick(el, kind, 'blocked-generic-ui-button');
+                        return false;
+                    }
+                    if (el.hasAttribute?.('data-dismiss') || /^close\b/i.test(String(el.getAttribute?.('aria-label') || '').trim())) {
+                        logClick(el, kind, 'blocked-dismiss-button');
+                        return false;
+                    }
+                }
+            }
+        } else {
+            const parentModal = el.closest?.("[role='dialog'], [aria-modal='true'], aside[class*='drawer' i]");
+            if (parentModal && isPaywallOrSiteModal(parentModal)) {
+                logClick(el, kind, 'blocked-paywall-modal-close');
+                return false;
+            }
         }
         if ((kind === 'expander' || kind === 'modal-close') && DANGEROUS_CLICK_WORDS.test(descriptor)) {
             logClick(el, kind, 'blocked-by-word-list');
@@ -879,8 +997,7 @@
         try {
             if (!isIgnoredNetworkUrl(url) && res && !res.bodyUsed && typeof res.clone === 'function') {
                 const reqBody = typeof args[1]?.body === 'string' ? args[1].body : '';
-                const reqSig = method + ':' + url + (reqBody ? ':' + quickHash(reqBody) : '');
-                const ctype = ((res.headers && res.headers.get('content-type')) || '').toLowerCase();
+                const reqSig = method + ':' + url + (reqBody ? ':' + quickHash(reqBody) : '');                const ctype = ((res.headers && res.headers.get('content-type')) || '').toLowerCase();
 
                 if (
                     ctype.includes('text/event-stream') ||
@@ -984,7 +1101,7 @@
 
     function getActiveScopeRoot() {
         if (!isChatPageCheck()) {
-            const modals = getVisibleModals();
+            const modals = getVisibleModals().filter(m => !isPaywallOrSiteModal(m));
             const largeModal = modals.find(m => m.offsetHeight > 300);
             if (largeModal) return largeModal;
         }
@@ -1132,7 +1249,7 @@
     }
 
     async function closeVisibleModal(modal, sleep) {
-        if (!modal || !exporterOwnedModals.has(modal)) return;
+        if (!modal) return;
         const closeBtn =
             modal.querySelector('button[aria-label*="close" i], button[class*="close" i], [data-dismiss]') ||
             Array.from(modal.querySelectorAll('button')).find(b => /^[×✕]$/.test((b.innerText || '').trim()));
@@ -1345,21 +1462,24 @@
 
 
     function getScenarioEditorTabs(tabOrder) {
-        const names = new Set((tabOrder || []).map(name => String(name).trim().replace(/\\s+/g, " ").toLowerCase()));
+        if (!ENABLE_AUTO_OPEN_HYDRATION || !isScenarioOrEntityPage()) return [];
+        const names = new Set((tabOrder || []).map(name => String(name).trim().replace(/\s+/g, " ").toLowerCase()));
         // A scenario editor has a recognizable content-tab group. Generic site
-        // navigation (including Settings/Layout) is never enough to activate clicks.
+        // navigation (including Settings/Layout/Style) is never enough to activate clicks.
         const scenarioLabels = new Set(["details", "plot", "story", "characters", "roles", "lore", "lorebook", "story cards", "locations", "world", "opening"]);
-        const candidates = Array.from(document.querySelectorAll("button, [role='tab'], a")).filter(el => {
-            if (!el || el.closest("[data-exporter-ui], a, nav, header, [role='menu'], [role='menuitem'], [role='dialog'], [aria-modal='true']") ||
-                el.getBoundingClientRect().top >= 200) return false;
-            const label = String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase();
-            if (!names.has(label)) return false;
+        const scope = document.querySelector("main") || document.body;
+        const candidates = Array.from(scope.querySelectorAll("button, [role='tab']")).filter(el => {
+            if (!el || el.closest(NON_LORE_CONTAINER_SELECTOR.replace(", [role='tablist']", "") + ", a") ||
+                el.getBoundingClientRect().top >= 240) return false;
+            if (el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-haspopup")) return false;
+            const label = String(el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").toLowerCase();
+            if (!names.has(label) || PAYWALL_OR_CHECKOUT_WORDS.test(label)) return false;
             if (el.getAttribute("role") === "tab" || el.closest("[role='tablist']") ||
                 el.hasAttribute("aria-controls") || el.hasAttribute("aria-selected")) return true;
             if (el.tagName !== "BUTTON" || !el.parentElement) return false;
             const siblingLabels = Array.from(el.parentElement.querySelectorAll(":scope > button, :scope > [role='tab']"))
-                .map(node => String(node.innerText || node.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase());
-            return siblingLabels.filter(value => names.has(value)).length >= 2;
+                .map(node => String(node.innerText || node.textContent || "").trim().replace(/\s+/g, " ").toLowerCase());
+            return siblingLabels.filter(value => scenarioLabels.has(value)).length >= 2;
         });
         // Validate each tab group independently. Never combine a "Story" control
         // from page content with "Settings" from the site's global navigation.
@@ -1372,31 +1492,44 @@
         }
         const valid = [];
         for (const group of groups.values()) {
-            const labels = group.map(el => String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase());
-            if (new Set(labels).size < 2 || !labels.some(label => scenarioLabels.has(label))) continue;
+            const isAriaTablist = group.getAttribute?.("role") === "tablist" ||
+                group.some?.(el => el.getAttribute?.("role") === "tab" || el.hasAttribute?.("aria-controls") || el.hasAttribute?.("aria-selected"));
+            const labels = group.map(el => String(el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").toLowerCase());
+            const distinctScenarioCount = new Set(labels.filter(label => scenarioLabels.has(label))).size;
+            if (new Set(labels).size < 2) continue;
+            if (isAriaTablist ? distinctScenarioCount < 1 : distinctScenarioCount < 2) continue;
             valid.push(...group);
         }
         const byName = new Map();
         for (const el of valid) {
-            const label = String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase();
+            const label = String(el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").toLowerCase();
             if (!byName.has(label)) byName.set(label, el);
         }
-        return (tabOrder || []).map(name => byName.get(String(name).trim().replace(/\\s+/g, " ").toLowerCase())).filter(Boolean);
+        return (tabOrder || []).map(name => byName.get(String(name).trim().replace(/\s+/g, " ").toLowerCase())).filter(Boolean);
     }
 
     async function autoScrollAndOpenEntries(statusCallback) {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         const isChatPage = isChatPageCheck();
+        exportStartPathname = window.location.pathname;
         await harvestIndexedDB();
 
         // Check if we are on a multi-tab Scenario Creator/Editor (Details | Plot | Story | Characters | Lore | ... | Advanced)
         const tabOrder = ["Details", "Plot", "Story", "Characters", "Roles", "Lore", "Lorebook", "Script", "Story Cards", "Locations", "World", "Rules", "Style", "Opening", "Settings", "Advanced"];
-        const foundTabs = getScenarioEditorTabs(tabOrder);
+        const foundTabs = (ENABLE_AUTO_OPEN_HYDRATION && isScenarioOrEntityPage()) ? getScenarioEditorTabs(tabOrder) : [];
 
         // Never navigate scenario tabs underneath an already-open site dialog/paywall.
         if (!isChatPage && foundTabs.length >= 2 && getVisibleModals().length === 0) {
             const pageScroller = document.scrollingElement || document.documentElement;
             for (const tab of foundTabs) {
+                if (didRouteDrift()) {
+                    store.warnings.push('Stopped scenario tab navigation because page route changed unexpectedly.');
+                    break;
+                }
+                if (hasOpenPaywallModal()) {
+                    store.warnings.push('Stopped scenario tab navigation because a subscription/paywall modal opened.');
+                    break;
+                }
                 const tabName = (tab.innerText || "").trim();
                 // Preserve any modal the user already had open (including site settings
                 // and layout dialogs). Only dialogs created by this tab's scenario
@@ -1447,6 +1580,10 @@
                 // FIX: Wire only newly opened scenario modal content into store.openedModalLore.
                 // Never tap the close button on a pre-existing site settings/layout dialog.
                 for (const modal of getVisibleModals().filter(candidate => !modalsBeforeTab.has(candidate))) {
+                    if (isPaywallOrSiteModal(modal)) {
+                        store.warnings.push('Skipped closing/extracting subscription/paywall modal on tab: ' + tabName);
+                        continue;
+                    }
                     const modalText = (modal.innerText || '').trim();
                     if (modalText.length > 100 && !store.seenModalTexts.has(modalText)) {
                         store.seenModalTexts.add(modalText);
@@ -1456,7 +1593,6 @@
                             timestamp: Date.now()
                         });
                     }
-                    exporterOwnedModals.add(modal);
                     await closeVisibleModal(modal, sleep);
                 }
             }
@@ -1479,19 +1615,18 @@
             primaryScroller.scrollTo({ top: primaryScroller.scrollHeight, behavior: "instant" });
             harvestDomChatMessages();
             await paginateChatHistoryUpward(SITE.name, sleep, statusCallback);
-            if (SITE.name === "JanitorAI") {
-                await hydratePlatformAccordionTab(SITE.name, "Lorebook", sleep, statusCallback);
-                await hydratePlatformAccordionTab(SITE.name, "Script", sleep, statusCallback);
-            }
             primaryScroller.scrollTo({ top: primaryScroller.scrollHeight, behavior: "instant" });
             harvestDomChatMessages();
         }
-        if (SITE.name === "JanitorAI" && !isChatPage) {
-            await hydratePlatformAccordionTab(SITE.name, "Lorebook", sleep, statusCallback);
-            await hydratePlatformAccordionTab(SITE.name, "Script", sleep, statusCallback);
+        if (SITE.name === "JanitorAI" && !isChatPage && ENABLE_AUTO_OPEN_HYDRATION && isScenarioOrEntityPage()) {
+            const hasExplicitLorebook = Boolean(document.querySelector("[class*='lorebook' i], [data-testid*='lorebook' i], [class*='lore-entry' i], [data-testid*='lore-entry' i]"));
+            const hasExplicitScript = Boolean(document.querySelector("[class*='script-entry' i], [data-testid*='script-entry' i], [data-testid*='script-card' i]"));
+            if (hasExplicitLorebook) await hydratePlatformAccordionTab(SITE.name, "Lorebook", sleep, statusCallback);
+            if (hasExplicitScript) await hydratePlatformAccordionTab(SITE.name, "Script", sleep, statusCallback);
         }
         // FIX: Wire modal content extraction into store.openedModalLore
         for (const modal of getVisibleModals()) {
+            if (isPaywallOrSiteModal(modal)) continue;
             const modalText = (modal.innerText || '').trim();
             if (modalText.length > 100 && !store.seenModalTexts.has(modalText)) {
                 store.seenModalTexts.add(modalText);
@@ -1551,7 +1686,7 @@
     }
 
     function extractFictionLabLoreEntry(modal, fallbackCategory) {
-        if (!modal) return null;
+        if (!modal || isPaywallOrSiteModal(modal)) return null;
         const text = (modal.innerText || modal.textContent || "").trim();
         const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
         const heading = modal.querySelector("h1, h2, h3, [data-testid*='title' i], [class*='title' i]");
@@ -1604,17 +1739,47 @@
         return String(raw || "").trim().replace(/\s+/g, " ");
     }
 
+    function hasFictionLabLoreCardStructure(node, title, text) {
+        if (!node) return false;
+        const cls = (typeof node.className === 'string' ? node.className : '');
+        const testId = String(node.getAttribute?.('data-testid') || '');
+        if (/(?:lore|story-?card|entry)/i.test(testId + ' ' + cls)) return true;
+        if (node.querySelector?.("h1, h2, h3, h4, [data-title], [class*='title' i]")) return true;
+        if (node.querySelector?.("img")) return true;
+        const tag = String(node.tagName || '').toLowerCase();
+        if (tag === 'article' || /card/i.test(cls)) return text.length >= title.length + 4;
+        const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        if (lines.length >= 2) {
+            const firstMatch = FICTIONLAB_LORE_CATEGORIES.some(cat =>
+                lines.some(line => normalizeLoreIdentity(line) === normalizeLoreIdentity(cat))
+            );
+            if (firstMatch || text.length > title.length + 12) return true;
+        }
+        return false;
+    }
+
     function getFictionLabLoreCards(scope) {
-        const selectors = "button, [role='button'], article, [tabindex='0'], [class*='card' i], [data-testid*='lore' i]";
+        if (!scope) return [];
+        const selectors = "article, [data-testid*='lore' i], [class*='lore-card' i], [class*='card' i], button, [role='button'], [tabindex='0']";
         const nodes = Array.from(scope.querySelectorAll(selectors));
         return nodes.filter(node => {
-            if (!node || node.closest("[data-exporter-ui], header, nav, [role='tablist']")) return false;
+            if (!node) return false;
+            if (node.closest?.(NON_LORE_CONTAINER_SELECTOR)) return false;
+            if (node.matches?.("a, input, select, textarea, [aria-haspopup], [data-dismiss]")) return false;
+            if (node.closest?.("a")) return false;
+            if (node.disabled || node.getAttribute?.("aria-disabled") === "true") return false;
+            if (node.getAttribute?.("type") === "submit") return false;
             const rect = node.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0) return false;
+            if (rect.width < 40 || rect.height < 28) return false;
             const title = getFictionLabLoreCardTitle(node);
             const text = (node.innerText || node.textContent || "").trim();
-            if (!title || title.length > 140 || text.length < title.length || text.length > 5000) return false;
+            if (!title || title.length < 2 || title.length > 140 || text.length < title.length || text.length > 5000) return false;
             if (FICTIONLAB_LORE_CATEGORIES.some(category => normalizeLoreIdentity(category) === normalizeLoreIdentity(title))) return false;
+            const conciseText = text.replace(/\s+/g, ' ').trim();
+            const ariaLabel = String(node.getAttribute?.('aria-label') || '').trim();
+            if (GENERIC_NON_LORE_BUTTON_WORDS.test(title) || GENERIC_NON_LORE_BUTTON_WORDS.test(conciseText) || GENERIC_NON_LORE_BUTTON_WORDS.test(ariaLabel)) return false;
+            if (PAYWALL_OR_CHECKOUT_WORDS.test(title) || PAYWALL_OR_CHECKOUT_WORDS.test(ariaLabel) || (conciseText.length <= 180 && PAYWALL_OR_CHECKOUT_WORDS.test(conciseText))) return false;
+            if (!hasFictionLabLoreCardStructure(node, title, text)) return false;
             // Prefer the smallest card-like clickable node to avoid clicking its list/container ancestor.
             return !Array.from(node.children || []).some(child =>
                 child.matches && child.matches(selectors) && getFictionLabLoreCardTitle(child)
@@ -1646,7 +1811,7 @@
     async function waitForFictionLabLorePanel(previousPanels, sleep) {
         for (let i = 0; i < 24; i++) {
             const panels = getFictionLabLorePanels();
-            const fresh = panels.find(panel => !previousPanels.includes(panel)) || panels[0];
+            const fresh = panels.find(panel => !previousPanels.includes(panel));
             if (fresh) return fresh;
             await sleep(100);
         }
@@ -1654,26 +1819,58 @@
     }
 
     async function hydrateFictionLabLoreTab(sleep, statusCallback) {
-        if (SITE.name !== "FictionLab") return;
+        if (SITE.name !== "FictionLab" || !ENABLE_AUTO_OPEN_HYDRATION || !isScenarioOrEntityPage()) return;
+        if (didRouteDrift()) {
+            store.warnings.push("Skipped FictionLab lore hydration because page route changed.");
+            return;
+        }
+        if (hasOpenPaywallModal()) {
+            store.warnings.push("Skipped FictionLab lore hydration because a subscription/paywall modal is open.");
+            if (statusCallback) statusCallback("⏳ Lore skipped (modal open)");
+            return;
+        }
         const processed = new Set();
+        const processedElements = new WeakSet();
         const pageScroller = document.scrollingElement || document.documentElement;
+        let totalHydrated = 0;
         for (const category of FICTIONLAB_LORE_CATEGORIES) {
+            if (hasOpenPaywallModal()) {
+                store.warnings.push("Stopped FictionLab lore hydration because a subscription/paywall modal opened.");
+                if (statusCallback) statusCallback("⏳ Lore paused (paywall detected)");
+                return;
+            }
             const loreScope = document.querySelector("main") || document.body;
             const filter = Array.from(loreScope.querySelectorAll("button, [role='button'], [role='tab'], [role='option']"))
-                .find(el => !el.closest("[data-exporter-ui], header, nav, [role='dialog'], [aria-modal='true']") &&
+                .find(el => !el.closest(NON_LORE_CONTAINER_SELECTOR) &&
                     normalizeLoreIdentity(el.innerText || el.textContent) === normalizeLoreIdentity(category));
             if (!filter) continue;
             if (!safeClick(filter, 'lore-filter')) continue;
+            if (statusCallback) statusCallback("⏳ FictionLab Lore: " + category + "...");
             await sleep(180);
+            if (hasOpenPaywallModal()) {
+                store.warnings.push("Stopped FictionLab lore hydration after filter click opened a subscription/paywall modal.");
+                if (statusCallback) statusCallback("⏳ Lore paused (paywall detected)");
+                return;
+            }
 
             let scrollContainer = pageScroller;
-            let y = 0, stableBottomPasses = 0, openedInCategory = 0;
+            let y = 0, stableBottomPasses = 0, openedInCategory = 0, consecutiveMisses = 0;
             const maxPasses = 1200;
             for (let pass = 0; pass < maxPasses; pass++) {
+                if (didRouteDrift()) {
+                    store.warnings.push("Stopped FictionLab lore hydration because page route changed.");
+                    return;
+                }
+                if (hasOpenPaywallModal()) {
+                    store.warnings.push("Stopped FictionLab lore hydration because a subscription/paywall modal opened during category " + category + ".");
+                    if (statusCallback) statusCallback("⏳ Lore paused (paywall detected)");
+                    return;
+                }
                 const scope = document.querySelector("main") || document.body;
                 const cards = getFictionLabLoreCards(scope);
                 if (cards.length) scrollContainer = getFictionLabLoreScrollContainer(cards[0]);
                 const card = cards.find(candidate => {
+                    if (processedElements.has(candidate)) return false;
                     const title = getFictionLabLoreCardTitle(candidate);
                     const identity = normalizeLoreIdentity(category) + "::" + normalizeLoreIdentity(title);
                     return title && !processed.has(identity) && !Object.values(store.fullLoreAndCharacters).some(item =>
@@ -1686,25 +1883,35 @@
                     const title = getFictionLabLoreCardTitle(card);
                     const identity = normalizeLoreIdentity(category) + "::" + normalizeLoreIdentity(title);
                     processed.add(identity);
+                    processedElements.add(card);
                     const previousPanels = getFictionLabLorePanels();
                     if (!safeClick(card, 'lore-card')) continue;
                     const panel = await waitForFictionLabLorePanel(previousPanels, sleep);
                     if (panel) {
+                        if (isPaywallOrSiteModal(panel)) {
+                            store.warnings.push("Stopped FictionLab lore hydration: clicked element '" + title + "' opened a subscription/paywall modal.");
+                            if (statusCallback) statusCallback("⏳ Lore paused (paywall detected)");
+                            return;
+                        }
                         const entry = extractFictionLabLoreEntry(panel, category);
                         if (entry) {
+                            consecutiveMisses = 0;
                             // The selected category is authoritative when the detail panel omits a category label.
                             if (!entry.category) entry.category = category;
                             upsertHydratedLoreEntry(entry);
                             openedInCategory++;
+                            totalHydrated++;
                             if (statusCallback) statusCallback("⏳ FictionLab Lore: " + category + " (" + openedInCategory + " hydrated)...");
+                        } else {
+                            consecutiveMisses++;
                         }
-                        exporterOwnedModals.add(panel);
                         await closeVisibleModal(panel, sleep);
-                        if (document.body.contains(panel)) {
-                            const close = panel.querySelector("button[aria-label*='close' i], button[class*='close' i], [data-dismiss]");
-                            if (close) safeClick(close, 'modal-close');
-                            await sleep(160);
-                        }
+                    } else {
+                        consecutiveMisses++;
+                    }
+                    if (consecutiveMisses >= 3) {
+                        store.warnings.push("Stopped clicking inside FictionLab category '" + category + "' after 3 consecutive non-lore clicks.");
+                        break;
                     }
                     continue;
                 }
@@ -1729,6 +1936,7 @@
             pageScroller.scrollTo({ top: 0, behavior: "instant" });
             await sleep(100);
         }
+        if (statusCallback) statusCallback("⏳ FictionLab Lore done (" + totalHydrated + " hydrated)...");
     }
 
 
@@ -1746,25 +1954,27 @@
 
     function isPlatformAccordionCandidate(el) {
         if (!el || typeof el.matches !== "function") return false;
-        // Only actual disclosure controls are eligible. Generic divs with a collapsed
-        // state, dropdown triggers, links, and arbitrary buttons are not accordion entries.
+        // Only actual disclosure controls are eligible. Generic divs, dropdown triggers,
+        // popovers, selects, menus, links, and arbitrary buttons are not lore entries.
         const controlSelector = "details:not([open]), button[aria-expanded='false'], [role='button'][aria-expanded='false'], button[data-state='closed'], [role='button'][data-state='closed'], button[data-collapsed='true'], [role='button'][data-collapsed='true']";
         if (!el.matches(controlSelector)) return false;
-        if (el.closest("[data-exporter-ui], header, nav, [role='tablist'], [role='tab'], [role='menu'], [role='menuitem'], form, [class*='comment' i]")) return false;
+        if (el.closest(NON_LORE_CONTAINER_SELECTOR + ", a, [role='tab'], [class*='comment' i], [class*='faq' i], [class*='recommend' i], [class*='similar' i], [class*='sidebar' i], [class*='settings' i], [class*='account' i], [class*='profile' i]")) return false;
+        if (el.disabled || el.getAttribute("aria-disabled") === "true") return false;
         if (el.getAttribute("aria-haspopup") || el.getAttribute("type") === "submit") return false;
+        if (el.hasAttribute("data-radix-collection-item") === false && /^(?:select|combobox|menu|listbox)$/i.test(String(el.getAttribute("role") || ""))) return false;
 
         const root = getPlatformAccordionRoot(el);
         if (!root || typeof root.matches !== "function") return false;
-        // Require a card/entry/accordion-shaped container. A generic parent <div>
-        // is not enough evidence that this is lore or story-card content.
-        const rootSelector = "details, article, li, [data-testid*='accordion' i], [data-testid*='card' i], [data-testid*='story' i], [data-testid*='lore' i], [class*='accordion' i], [class*='story-card' i], [class*='lorebook-entry' i], [class*='lore-entry' i], [class*='card' i], [class*='entry' i]";
+        // Require explicit lore / story-card / lorebook / accordion semantics.
+        // Generic <li>, <article>, and [class*='card'] match dropdowns, FAQs, pricing, and feed items across sites.
+        const rootSelector = "details, [data-testid*='accordion' i], [data-testid*='story-card' i], [data-testid*='storycard' i], [data-testid*='lore' i], [data-testid*='script-entry' i], [class*='accordion' i], [class*='story-card' i], [class*='storycard' i], [class*='lorebook' i], [class*='lore-entry' i], [class*='lore-card' i], [class*='script-entry' i]";
         if (!root.matches(rootSelector)) return false;
 
         const title = getPlatformAccordionTitle(root, el);
         if (!title || title.length < 2 || title.length > 180) return false;
-        const genericControlLabel = /^(?:more|more options|options|menu|open menu|actions|edit|delete|remove|save|update|publish|submit|expand|collapse|expand all|collapse all|show more|show all|filters?|sort|search|add|add new|create|create new|new|generate|close|cancel|back|next|previous|settings)$/i;
         const controlLabel = String(el.getAttribute("aria-label") || el.innerText || el.textContent || "").trim().replace(/\s+/g, " ");
-        if (genericControlLabel.test(title) || genericControlLabel.test(controlLabel)) return false;
+        if (GENERIC_NON_LORE_BUTTON_WORDS.test(title) || GENERIC_NON_LORE_BUTTON_WORDS.test(controlLabel)) return false;
+        if (PAYWALL_OR_CHECKOUT_WORDS.test(title) || PAYWALL_OR_CHECKOUT_WORDS.test(controlLabel)) return false;
 
         const text = String(root.innerText || root.textContent || "").trim();
         return text.length > title.length + 2;
@@ -1781,18 +1991,17 @@
     function getPlatformAccordionRoot(trigger) {
         if (!trigger) return null;
         if (trigger.matches("details")) return trigger;
-        return trigger.closest("article, li, [data-testid*='accordion' i], [data-testid*='card' i], [class*='accordion' i], [class*='card' i], [class*='lore' i], [class*='drawer' i]") || trigger.parentElement || trigger;
+        return trigger.closest("[data-testid*='accordion' i], [data-testid*='story-card' i], [data-testid*='storycard' i], [data-testid*='lore' i], [data-testid*='script-entry' i], [class*='accordion' i], [class*='story-card' i], [class*='storycard' i], [class*='lorebook' i], [class*='lore-entry' i], [class*='lore-card' i], [class*='script-entry' i]") || null;
     }
 
     function getPlatformAccordionTitle(root, trigger) {
         const heading = root.querySelector("h1, h2, h3, h4, [data-title], [class*='title' i], summary");
-        return String(heading ? (heading.getAttribute("data-title") || heading.innerText || heading.textContent || "") :
-            (trigger.getAttribute("aria-label") || trigger.innerText || trigger.textContent || ""))
+        return String(heading ? (heading.getAttribute("data-title") || heading.innerText || heading.textContent || "") :            (trigger.getAttribute("aria-label") || trigger.innerText || trigger.textContent || ""))
             .trim().split(/\r?\n/)[0].replace(/\s+/g, " ").slice(0, 180);
     }
 
     function extractPlatformAccordionEntry(root, trigger, platform, fallbackCategory) {
-        if (!root) return null;
+        if (!root || isPaywallOrSiteModal(root)) return null;
         const lines = String(root.innerText || root.textContent || "").trim().split(/\r?\n/).map(x => x.trim()).filter(Boolean);
         const title = getPlatformAccordionTitle(root, trigger);
         if (!title || title.length < 2) return null;
@@ -1824,6 +2033,11 @@
     }
 
     async function hydratePlatformAccordionTab(platform, tabName, sleep, statusCallback) {
+        if (!ENABLE_AUTO_OPEN_HYDRATION || !isScenarioOrEntityPage()) return;
+        if (didRouteDrift() || hasOpenPaywallModal()) {
+            store.warnings.push("Skipped " + platform + " accordion hydration due to route change or open paywall/site modal.");
+            return;
+        }
         const tab = String(tabName || "").toLowerCase();
         let category = "";
         if (platform === "AIDungeon" && /story cards?/.test(tab)) category = "Story Card";
@@ -1835,13 +2049,24 @@
         else return;
         const processed = new WeakSet();
         const pageScroller = document.scrollingElement || document.documentElement;
-        let scroller = pageScroller, y = 0, bottomPasses = 0, count = 0;
+        let scroller = pageScroller, y = 0, bottomPasses = 0, count = 0, consecutiveMisses = 0;
         for (let pass = 0; pass < 300; pass++) {
+            if (didRouteDrift()) {
+                store.warnings.push("Stopped " + platform + " " + category + " hydration because page route changed.");
+                return;
+            }
+            if (hasOpenPaywallModal()) {
+                store.warnings.push("Stopped " + platform + " " + category + " hydration because a paywall/site modal opened.");
+                if (statusCallback) statusCallback("⏳ " + category + " paused (modal detected)");
+                return;
+            }
             const scope = document.querySelector("main") || document.body;
             const candidates = getPlatformAccordionCandidates(scope);
             const trigger = candidates.find(el => {
                 if (processed.has(el)) return false;
-                const root = getPlatformAccordionRoot(el), title = getPlatformAccordionTitle(root, el);
+                const root = getPlatformAccordionRoot(el);
+                if (!root) return false;
+                const title = getPlatformAccordionTitle(root, el);
                 if (!title) return false;
                 const entry = extractPlatformAccordionEntry(root, el, platform, category);
                 const identity = normalizeLoreIdentity(entry?.category || category) + "::" + normalizeLoreIdentity(title);
@@ -1851,25 +2076,49 @@
             if (trigger) {
                 processed.add(trigger);
                 const root = getPlatformAccordionRoot(trigger);
+                if (!root) continue;
                 try { if (root.scrollIntoView) root.scrollIntoView({ block: "center", behavior: "instant" }); } catch (e) {}
                 const previous = getVisibleModals();
-                try { if (trigger.matches("details")) trigger.open = true; else safeClick(trigger, 'lore-entry'); } catch (e) {}
+                let openedByScript = false;
+                try {
+                    if (trigger.matches("details")) {
+                        trigger.open = true;
+                        openedByScript = true;
+                    } else {
+                        openedByScript = safeClick(trigger, 'lore-entry');
+                    }
+                } catch (e) {}
+                if (!openedByScript) continue;
                 await sleep(140);
+                if (didRouteDrift()) {
+                    store.warnings.push("Stopped " + platform + " " + category + " hydration after click changed page route.");
+                    return;
+                }
                 const panel = getVisibleModals().find(x => !previous.includes(x));
-                const entry = extractPlatformAccordionEntry(panel || root, trigger, platform, category);
+                if (panel && isPaywallOrSiteModal(panel)) {
+                    store.warnings.push("Stopped " + platform + " " + category + " hydration: clicked element opened a paywall/site modal.");
+                    if (statusCallback) statusCallback("⏳ " + category + " paused (modal detected)");
+                    return;
+                }
+                const target = panel || root;
+                const entry = isPaywallOrSiteModal(target) ? null : extractPlatformAccordionEntry(target, trigger, platform, category);
                 if (entry) {
+                    consecutiveMisses = 0;
                     upsertHydratedLoreEntry(entry);
                     count++;
                     if (statusCallback) statusCallback("⏳ " + platform + " " + category + ": " + count + " hydrated...");
+                } else {
+                    consecutiveMisses++;
                 }
-                if (panel) {
-                    exporterOwnedModals.add(panel);
-                    await closeVisibleModal(panel, sleep);
-                }
+                if (panel) await closeVisibleModal(panel, sleep);
                 if (trigger.matches("details")) trigger.open = false;
-                else if (trigger.getAttribute("aria-expanded") === "true" || trigger.getAttribute("data-state") === "open") {
+                else if (openedByScript && !panel && (trigger.getAttribute("aria-expanded") === "true" || trigger.getAttribute("data-state") === "open")) {
                     safeClick(trigger, 'lore-entry');
                     await sleep(100);
+                }
+                if (consecutiveMisses >= 3) {
+                    store.warnings.push("Stopped clicking in " + platform + " " + category + " after 3 consecutive non-lore entries.");
+                    break;
                 }
                 continue;
             }
@@ -1963,7 +2212,7 @@
         const detectedTitle = detectExportTitle(snap);
         return {
             exportMeta: {
-                version: '6.1',
+                version: '6.2',
                 site: SITE.name,
                 title: detectedTitle,
                 exportedAt: new Date().toISOString(),
@@ -2076,6 +2325,7 @@
                 btn.innerText = `✅ Saved ~${kb}KB (${imgCount}🖼)`;
             } finally {
                 isExporting = false;
+                exportStartPathname = null;
                 setTimeout(() => {
                     btn.dataset.busy = '0';
                     updateBtn();
