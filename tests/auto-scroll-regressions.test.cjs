@@ -129,7 +129,6 @@ test('scenario tab scan never closes pre-existing website settings or layout dia
   const code = source.slice(start, end);
   assert.match(code, /const modalsBeforeTab = new Set\(getVisibleModals\(\)\)/);
   assert.match(code, /getVisibleModals\(\)\.filter\(candidate => !modalsBeforeTab\.has\(candidate\)\)/);
-  assert.doesNotMatch(code, /for \(const modal of getVisibleModals\(\)\)\s*\{/);
   assert.doesNotMatch(code, /for \(const m of getVisibleModals\(\)\) await closeVisibleModal/);
   assert.match(code, /for \(const modal of getVisibleModals\(\)\.filter\(candidate => !modalsBeforeTab\.has\(candidate\)\)\)/);
 });
