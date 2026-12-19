@@ -1357,14 +1357,16 @@
             const pageScroller = document.scrollingElement || document.documentElement;
             for (const tab of foundTabs) {
                 const tabName = (tab.innerText || "").trim();
+                // Preserve any modal the user already had open (including site settings
+                // and layout dialogs). Only dialogs created by this tab's scenario
+                // interaction may be inspected/closed by the exporter.
+                const modalsBeforeTab = new Set(getVisibleModals());
                 if (!safeClick(tab, 'tab')) continue;
 
                 // Wait for dynamically loaded tab content to settle before capturing.
                 // The readiness helper owns the entire bounded (~800ms) wait and exits
                 // early once content stabilizes; no separate fixed delay precedes it.
                 await waitForTabContentReady(sleep);
-                // Close any blocking popup modal if one appeared
-                for (const m of getVisibleModals()) await closeVisibleModal(m, sleep);
                 pageScroller.scrollTo({ top: 0, behavior: "instant" });
                 await scrollSinglePass(pageScroller, document.body, false, tabName, statusCallback, sleep);
                 if (SITE.name === "FictionLab" && /^Lore$/i.test(tabName)) {
@@ -1401,8 +1403,9 @@
                         richEditors: mergeTabsFieldRecords(prev.richEditors, snap.richEditors)
                     };
                 }
-                // FIX: Wire modal content extraction into store.openedModalLore
-                for (const modal of getVisibleModals()) {
+                // FIX: Wire only newly opened scenario modal content into store.openedModalLore.
+                // Never tap the close button on a pre-existing site settings/layout dialog.
+                for (const modal of getVisibleModals().filter(candidate => !modalsBeforeTab.has(candidate))) {
                     const modalText = (modal.innerText || '').trim();
                     if (modalText.length > 100 && !store.seenModalTexts.has(modalText)) {
                         store.seenModalTexts.add(modalText);
