@@ -219,9 +219,44 @@
         return entry;
     }
 
+    // Central interaction firewall. Exporter-driven clicks must be tied to
+    // verified scenario UI; page-wide controls are never eligible.
+    const exporterOwnedModals = new WeakSet();
+
+    function isVerifiedScenarioTabTarget(el) {
+        if (!el || !el.matches) return false;
+        if (el.closest("[data-exporter-ui], header, nav, [role='dialog'], [aria-modal='true']")) return false;
+        const labels = new Set(["details", "plot", "story", "characters", "roles", "lore", "lorebook", "story cards", "locations", "world", "opening"]);
+        const group = el.closest("[role='tablist']") || el.parentElement;
+        if (!group) return false;
+        const groupLabels = Array.from(group.querySelectorAll("button, [role='tab'], a"))
+            .map(node => String(node.innerText || node.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase());
+        return groupLabels.filter(label => labels.has(label)).length >= 2 &&
+            labels.has(String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase()) &&
+            groupLabels.some(label => label === "details" || label === "plot" || label === "characters" || label === "lore" || label === "lorebook" || label === "story cards" || label === "locations" || label === "world" || label === "opening");
+    }
+
+    function isScenarioInteractionTarget(el, kind) {
+        if (!el || !el.closest) return false;
+        if (el.closest("[data-exporter-ui], header, nav, [role='menu'], [role='menuitem'], [aria-haspopup], form, [class*='comment' i], [class*='recommend' i], [class*='subscription' i], [class*='payment' i], [class*='checkout' i], [class*='billing' i]")) return false;
+        if (kind === "tab") return isVerifiedScenarioTabTarget(el);
+        if (kind === "modal-close") {
+            const modal = el.closest("[role='dialog'], [aria-modal='true']");
+            return Boolean(modal && exporterOwnedModals.has(modal));
+        }
+        const main = el.closest("main") || null;
+        if (!main || el.closest("[role='dialog'], [aria-modal='true']")) return false;
+        // Only disclosure controls inside a scenario-like card/entry are clickable.
+        return kind === "expander" && isPlatformAccordionCandidate(el);
+    }
+
     function safeClick(el, kind = 'expander') {
         if (!el || typeof el.click !== 'function') return false;
         const policy = SITE.clickPolicy || { allowClick: [], neverClick: [] };
+        if (!isScenarioInteractionTarget(el, kind)) {
+            logClick(el, kind, 'blocked-outside-verified-scenario-ui');
+            return false;
+        }
         if (!policy.allowClick.includes(kind)) {
             logClick(el, kind, 'blocked-by-site-policy');
             return false;
@@ -1416,6 +1451,7 @@
                             timestamp: Date.now()
                         });
                     }
+                    exporterOwnedModals.add(modal);
                     await closeVisibleModal(modal, sleep);
                 }
             }
