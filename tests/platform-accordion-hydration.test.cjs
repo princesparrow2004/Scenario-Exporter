@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'AI_Scenario_Exporter_v6.2.user.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '..', 'AI_Scenario_Exporter_v6.1.user.js'), 'utf8');
 
 function extractionHelpers() {
   const start = source.indexOf('    function readHydrationField');
