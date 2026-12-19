@@ -277,7 +277,6 @@
         if (warning && !requestWarnings.has(warning)) {
             requestWarnings.add(warning);
             store.warnings.push(warning);
-            console.warn('[Scenario Exporter safety warning] ' + warning);
         }
     }
 
@@ -1092,7 +1091,7 @@
             safeClick(closeBtn, 'modal-close');
             await sleep(120);
         }
-        if (document.body.contains(modal)) {
+        if (document.body.contains(modal) && !DRY_RUN) {
             try {
                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
             } catch (e) {}
@@ -1927,6 +1926,9 @@
             try {
                 await autoScrollAndOpenEntries((msg) => { btn.innerText = msg; });
                 const payload = buildPayload();
+                if (payload.warnings.length) {
+                    console.warn('⚠️ SCENARIO EXPORTER SAFETY WARNINGS — review these requests:', payload.warnings);
+                }
                 const jsonStr = JSON.stringify(payload, null, 2);
                 const kb = Math.round(new Blob([jsonStr]).size / 1024);
                 const imgCount = payload.resolvedImages.length;
