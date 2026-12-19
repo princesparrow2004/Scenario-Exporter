@@ -119,3 +119,80 @@ test('network interception hooks remain present and hydration is kept in the DOM
   const titleDetection = source.indexOf('    function detectExportTitle');
   assert.ok(hydration > 0 && titleDetection > hydration);
 });
+
+function accordionCandidateHelper() {
+  const start = source.indexOf('    function getPlatformAccordionRoot');
+  const end = source.indexOf('    function extractPlatformAccordionEntry', start);
+  assert.ok(start >= 0 && end > start, 'platform candidate helpers exist');
+  const context = {};
+  vm.runInNewContext(
+    source.slice(start, end) + '; this.isPlatformAccordionCandidate = isPlatformAccordionCandidate;',
+    context
+  );
+  return context.isPlatformAccordionCandidate;
+}
+
+function candidateFixture({
+  tag = 'BUTTON', role = '', collapsed = true, label = 'The Moonlit Archive',
+  rootKind = 'article', rootText = 'The Moonlit Archive\\nEntry: An ancient archive.',
+  inNav = false, popup = null
+} = {}) {
+  const heading = { innerText: 'The Moonlit Archive', textContent: 'The Moonlit Archive', getAttribute: () => null };
+  const root = {
+    innerText: rootText,
+    textContent: rootText,
+    matches: selector => rootKind === 'article' && selector.includes('article')
+      || rootKind === 'li' && selector.includes('li')
+      || rootKind === 'generic' && false,
+    querySelector: () => heading
+  };
+  const nav = {};
+  const el = {
+    innerText: label,
+    textContent: label,
+    parentElement: root,
+    matches(selector) {
+      if (tag === 'DIV' && role === 'button' && selector.includes("[role='button'][aria-expanded='false']")) return collapsed;
+      if (tag === 'BUTTON' && selector.includes("button[aria-expanded='false']")) return collapsed;
+      if (tag === 'DETAILS' && selector.includes('details:not([open])')) return collapsed;
+      return false;
+    },
+    closest(selector) {
+      if (inNav && selector.includes('nav')) return nav;
+      if (selector.includes('article, li')) return root;
+      return null;
+    },
+    getAttribute(name) {
+      if (name === 'aria-haspopup') return popup;
+      if (name === 'aria-label') return '';
+      if (name === 'type') return '';
+      return null;
+    },
+    getBoundingClientRect: () => ({ width: 100, height: 40 })
+  };
+  return el;
+}
+
+test('platform hydration accepts a collapsed control inside a semantic story-card container', () => {
+  const isCandidate = accordionCandidateHelper();
+  assert.equal(isCandidate(candidateFixture()), true);
+});
+
+test('platform hydration rejects generic collapsed divs and controls outside card containers', () => {
+  const isCandidate = accordionCandidateHelper();
+  assert.equal(isCandidate(candidateFixture({ tag: 'DIV', role: 'button', rootKind: 'generic' })), false);
+  assert.equal(isCandidate(candidateFixture({ rootKind: 'generic' })), false);
+  assert.equal(isCandidate(candidateFixture({ inNav: true })), false);
+});
+
+test('platform hydration rejects menu triggers and generic action buttons inside cards', () => {
+  const isCandidate = accordionCandidateHelper();
+  assert.equal(isCandidate(candidateFixture({ popup: 'menu', label: 'More options' })), false);
+  assert.equal(isCandidate(candidateFixture({ label: 'More options' })), false);
+  assert.equal(isCandidate(candidateFixture({ label: 'Delete' })), false);
+});
+
+test('platform hydration still accepts details-based lore entries', () => {
+  const isCandidate = accordionCandidateHelper();
+  assert.equal(isCandidate(candidateFixture({ tag: 'DETAILS', label: '', rootKind: 'article' })), true);
+});
