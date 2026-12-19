@@ -21,17 +21,23 @@
 
     function getSiteConfig() {
         const host = window.location.hostname.toLowerCase();
-        if (host.includes('fictionlab')) return { name: 'FictionLab', label: '⬇ Full Export', color: '#f97316', cdnBase: 'https://fictionlab.ai/image-cdn/' };
-        if (host.includes('aidungeon')) return { name: 'AIDungeon', label: '⬇ AID Export', color: '#eab308', cdnBase: '' };
-        if (host.includes('character.ai')) return { name: 'CharacterAI', label: '⬇ CAI Export', color: '#3b82f6', cdnBase: 'https://characterai.io/i/400/static/avatars/' };
-        if (host.includes('janitorai')) return { name: 'JanitorAI', label: '⬇ JAI Export', color: '#a855f7', cdnBase: 'https://ella.janitorai.com/' };
-        if (host.includes('dreamgen')) return { name: 'DreamGen', label: '⬇ DG Export', color: '#10b981', cdnBase: '' };
-        return { name: 'AISite', label: '⬇ Full Export', color: '#f97316', cdnBase: '' };
+        // Policies are independent per site. No unverified site selectors are assumed.
+        if (host.includes('fictionlab')) return { name: 'FictionLab', label: '⬇ Full Export', color: '#f97316', cdnBase: 'https://fictionlab.ai/image-cdn/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: [] /* TODO: add verified FictionLab-specific exclusions only */ } };
+        if (host.includes('aidungeon')) return { name: 'AIDungeon', label: '⬇ AID Export', color: '#eab308', cdnBase: '', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: [] /* TODO: add verified AI Dungeon-specific exclusions only */ } };
+        if (host.includes('character.ai')) return { name: 'CharacterAI', label: '⬇ CAI Export', color: '#3b82f6', cdnBase: 'https://characterai.io/i/400/static/avatars/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: [] /* TODO: add verified Character.AI-specific exclusions only */ } };
+        if (host.includes('janitorai')) return { name: 'JanitorAI', label: '⬇ JAI Export', color: '#a855f7', cdnBase: 'https://ella.janitorai.com/', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: [] /* TODO: add verified JanitorAI-specific exclusions only */ } };
+        if (host.includes('dreamgen')) return { name: 'DreamGen', label: '⬇ DG Export', color: '#10b981', cdnBase: '', clickPolicy: { allowClick: ['tab','lore-filter','lore-card','lore-entry','modal-close','expander'], neverClick: [] /* TODO: add verified DreamGen-specific exclusions only */ } };
+        return { name: 'AISite', label: '⬇ Full Export', color: '#f97316', cdnBase: '', clickPolicy: { allowClick: ['tab','modal-close'], neverClick: [] /* TODO: unknown platform; no exploratory selectors */ } };
     }
 
     const SITE = getSiteConfig();
+    const ENABLE_EXPLORATORY_CLICKS = false;
+    const DRY_RUN = false;
+    const DANGEROUS_CLICK_WORDS = /save|update|delete|remove|publish|submit|create|start|generate|send|post|confirm|log\s*out|sign\s*out|buy|upgrade|subscribe|clear|reset/i;
     const INITIAL_PAGE_URL = window.location.href;
     const recentRawPackets = [];
+    const clickLog = [];
+    const requestWarnings = new Set();
 
     function getTargetEntityId() {
         try {
@@ -95,7 +101,8 @@
         domChatTurns: [],
         domTurnMap: new Map(),
         clickedElements: new WeakSet(),
-        tabsData: {}
+        tabsData: {},
+        warnings: []
     };
 
     function isGenericTitle(t) {
@@ -187,6 +194,98 @@
         }
     }
 
+    function sanitizeRecordedUrl(rawUrl) {
+        return String(rawUrl || '').replace(/([?&]token=)[^&#]*/gi, '$1[REDACTED]');
+    }
+
+    function clickSelector(el) {
+        if (!el || !el.tagName) return 'unknown';
+        const tag = el.tagName.toLowerCase();
+        const id = el.id ? '#' + String(el.id).replace(/[^a-z0-9_-]/gi, '') : '';
+        const classes = el.classList ? Array.from(el.classList).slice(0, 3).map(c => '.' + String(c).replace(/[^a-z0-9_-]/gi, '')).join('') : '';
+        return tag + id + classes;
+    }
+
+    function logClick(el, kind, outcome) {
+        const entry = {
+            site: SITE.name,
+            selector: clickSelector(el),
+            visibleText: String(el?.innerText || el?.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 180),
+            kind,
+            outcome
+        };
+        clickLog.push(entry);
+        try { console.info('[Scenario Exporter click]', entry); } catch (e) {}
+        return entry;
+    }
+
+    function safeClick(el, kind = 'expander') {
+        if (!el || typeof el.click !== 'function') return false;
+        const policy = SITE.clickPolicy || { allowClick: [], neverClick: [] };
+        if (!policy.allowClick.includes(kind)) {
+            logClick(el, kind, 'blocked-by-site-policy');
+            return false;
+        }
+
+        const tag = String(el.tagName || '').toLowerCase();
+        const type = String(el.getAttribute?.('type') || '').toLowerCase();
+        const href = String(el.getAttribute?.('href') || el.href || '');
+        const formAction = String(el.getAttribute?.('formaction') || '');
+        const attrs = Array.from(el.attributes || []).map(a => String(a.value || '')).join(' ');
+        const descriptor = [el.innerText, el.textContent, el.getAttribute?.('aria-label'), el.getAttribute?.('title'), el.id, el.className, attrs].join(' ');
+        const urlText = href + ' ' + formAction;
+        const formSubmit = type === 'submit' || type === 'image' ||
+            (tag === 'button' && el.closest?.('form') && (!type || type === 'submit')) ||
+            Boolean(formAction);
+        const dangerousUrl = /(?:logout|log-out|signout|sign-out|delete|checkout)(?:[/?#._-]|$)/i.test(urlText);
+        const dangerousAttributes = policy.neverClick.some(rule => rule && descriptor.toLowerCase().includes(String(rule).toLowerCase()));
+        if (formSubmit || dangerousUrl || dangerousAttributes) {
+            logClick(el, kind, 'blocked-by-safety-rule');
+            return false;
+        }
+        if ((kind === 'expander' || kind === 'modal-close') && DANGEROUS_CLICK_WORDS.test(descriptor)) {
+            logClick(el, kind, 'blocked-by-word-list');
+            return false;
+        }
+        if (kind === 'expander' && !ENABLE_EXPLORATORY_CLICKS) {
+            logClick(el, kind, 'disabled-by-master-switch');
+            return false;
+        }
+        if (DRY_RUN) {
+            logClick(el, kind, 'dry-run');
+            return false;
+        }
+        try {
+            el.click();
+            logClick(el, kind, 'clicked');
+            return true;
+        } catch (e) {
+            logClick(el, kind, 'click-error');
+            return false;
+        }
+    }
+
+    function noteRequest(method, rawUrl, blocked = false) {
+        const url = sanitizeRecordedUrl(rawUrl);
+        const upperMethod = String(method || 'GET').toUpperCase();
+        const editEndpoint = /\/api\/edit-scenario(?:[/?#]|$)/i.test(String(rawUrl || ''));
+        const warning = blocked
+            ? 'Blocked during export: ' + upperMethod + ' ' + url
+            : (upperMethod !== 'GET' || editEndpoint)
+                ? 'Captured potentially state-changing request: ' + upperMethod + ' ' + url
+                : '';
+        if (warning && !requestWarnings.has(warning)) {
+            requestWarnings.add(warning);
+            store.warnings.push(warning);
+            console.warn('[Scenario Exporter safety warning] ' + warning);
+        }
+    }
+
+    function shouldBlockDuringExport(rawUrl) {
+        return /\/api\/scenario\/view\//i.test(String(rawUrl || '')) ||
+            /\/api\/edit-scenario(?:[/?#]|$)/i.test(String(rawUrl || ''));
+    }
+
     function quickHash(str) {
         let h = 2166136261;
         for (let i = 0; i < str.length; i++) {
@@ -215,6 +314,9 @@
         store.domTurnMap.clear();
         store.clickedElements = new WeakSet();
         store.tabsData = {};
+        clickLog.length = 0;
+        requestWarnings.clear();
+        store.warnings = [];
 
         // Replay prefetched packets captured shortly before pushState updated the URL
         const targetId = getTargetEntityId();
@@ -568,6 +670,7 @@
         } catch (e) {
             return;
         }
+        url = sanitizeRecordedUrl(url);
         if (rawStr.length < 30 || /analytics|telemetry|posthog|sentry|segment|gtag|metrics|heartbeat/i.test(url)) return;
 
         const hash = quickHash(rawStr);
@@ -697,7 +800,7 @@
                     const sh = quickHash(finalText);
                     if (!store.seenStreamHashes.has(sh)) {
                         store.seenStreamHashes.add(sh);
-                        store.streamedMessages.push({ url, time: Date.now(), text: finalText });
+                        store.streamedMessages.push({ url: sanitizeRecordedUrl(url), time: Date.now(), text: finalText });
                         updateBtn();
                     }
                 }
@@ -717,11 +820,16 @@
 
     const origFetch = window.fetch;
     window.fetch = async function (...args) {
+        const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+        const method = (args[1]?.method || (args[0] && typeof args[0] === 'object' ? args[0].method : '') || 'GET').toUpperCase();
+        if (isExporting) {
+            const blocked = shouldBlockDuringExport(url);
+            noteRequest(method, url, blocked);
+            if (blocked) return new Response(null, { status: 204, statusText: 'No Content' });
+        }
         const res = await origFetch.apply(this, args);
         try {
-            const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
             if (!isIgnoredNetworkUrl(url) && res && !res.bodyUsed && typeof res.clone === 'function') {
-                const method = (args[1]?.method || (args[0] && typeof args[0] === 'object' ? args[0].method : '') || 'GET').toUpperCase();
                 const reqBody = typeof args[1]?.body === 'string' ? args[1].body : '';
                 const reqSig = method + ':' + url + (reqBody ? ':' + quickHash(reqBody) : '');
                 const ctype = ((res.headers && res.headers.get('content-type')) || '').toLowerCase();
@@ -754,6 +862,11 @@
     };
     XMLHttpRequest.prototype.send = function (body) {
         const bodyStr = typeof body === 'string' ? body : '';
+        if (isExporting) {
+            const blocked = shouldBlockDuringExport(this._u || '');
+            noteRequest(this._m || 'GET', this._u || '', blocked);
+            if (blocked) { try { this.abort(); } catch (e) {} return; }
+        }
         const reqSig = (this._m || 'GET') + ':' + (this._u || '') + (bodyStr ? ':' + quickHash(bodyStr) : '');
         this.addEventListener('load', function () {
             try {
@@ -976,7 +1089,7 @@
             modal.querySelector('button[aria-label*="close" i], button[class*="close" i], [data-dismiss]') ||
             Array.from(modal.querySelectorAll('button')).find(b => /^[×✕]$/.test((b.innerText || '').trim()));
         if (closeBtn) {
-            try { closeBtn.click(); } catch (e) {}
+            safeClick(closeBtn, 'modal-close');
             await sleep(120);
         }
         if (document.body.contains(modal)) {
@@ -1072,7 +1185,7 @@
                 el.classList.contains("ql-spoiler-true")
             ) {
                 store.clickedElements.add(el);
-                try { el.click(); } catch (e) {}
+                safeClick(el, 'expander');
                 await sleep(140);
             }
         }
@@ -1192,7 +1305,7 @@
             const pageScroller = document.scrollingElement || document.documentElement;
             for (const tab of foundTabs) {
                 const tabName = (tab.innerText || "").trim();
-                try { tab.click(); } catch (e) {}
+                if (!safeClick(tab, 'tab')) continue;
 
                 // Wait for dynamically loaded tab content to settle before capturing.
                 // The readiness helper owns the entire bounded (~800ms) wait and exits
@@ -1450,7 +1563,7 @@
                 .find(el => !el.closest("[data-exporter-ui]") &&
                     normalizeLoreIdentity(el.innerText || el.textContent) === normalizeLoreIdentity(category));
             if (!filter) continue;
-            try { filter.click(); } catch (e) { continue; }
+            if (!safeClick(filter, 'lore-filter')) continue;
             await sleep(180);
 
             let scrollContainer = pageScroller;
@@ -1474,7 +1587,7 @@
                     const identity = normalizeLoreIdentity(category) + "::" + normalizeLoreIdentity(title);
                     processed.add(identity);
                     const previousPanels = getFictionLabLorePanels();
-                    try { card.click(); } catch (e) {}
+                    if (!safeClick(card, 'lore-card')) continue;
                     const panel = await waitForFictionLabLorePanel(previousPanels, sleep);
                     if (panel) {
                         const entry = extractFictionLabLoreEntry(panel, category);
@@ -1488,7 +1601,7 @@
                         await closeVisibleModal(panel, sleep);
                         if (document.body.contains(panel)) {
                             const close = panel.querySelector("button[aria-label*='close' i], button[class*='close' i], [data-dismiss]");
-                            if (close) { try { close.click(); } catch (e) {} }
+                            if (close) safeClick(close, 'modal-close');
                             await sleep(160);
                         }
                     }
@@ -1611,7 +1724,7 @@
                 const root = getPlatformAccordionRoot(trigger);
                 try { if (root.scrollIntoView) root.scrollIntoView({ block: "center", behavior: "instant" }); } catch (e) {}
                 const previous = getVisibleModals();
-                try { if (trigger.matches("details")) trigger.open = true; else trigger.click(); } catch (e) {}
+                try { if (trigger.matches("details")) trigger.open = true; else safeClick(trigger, 'lore-entry'); } catch (e) {}
                 await sleep(140);
                 const panel = getVisibleModals().find(x => !previous.includes(x));
                 const entry = extractPlatformAccordionEntry(panel || root, trigger, platform, category);
@@ -1623,7 +1736,7 @@
                 if (panel) await closeVisibleModal(panel, sleep);
                 if (trigger.matches("details")) trigger.open = false;
                 else if (trigger.getAttribute("aria-expanded") === "true" || trigger.getAttribute("data-state") === "open") {
-                    try { trigger.click(); } catch (e) {}
+                    safeClick(trigger, 'lore-entry');
                     await sleep(100);
                 }
                 continue;
@@ -1722,7 +1835,7 @@
                 site: SITE.name,
                 title: detectedTitle,
                 exportedAt: new Date().toISOString(),
-                url: window.location.href
+                url: sanitizeRecordedUrl(window.location.href)
             },
             fullLoreAndCharacters: Object.values(store.fullLoreAndCharacters),
             openedModalLore: store.openedModalLore,
@@ -1733,7 +1846,9 @@
             domSnapshot: snap,
             tabsData: store.tabsData,
             scenarioRoot: store.scenarioRoot,
-            apiPackets: store.apiPackets
+            apiPackets: store.apiPackets,
+            clickLog: clickLog.slice(),
+            warnings: store.warnings.slice()
         };
     }
 
