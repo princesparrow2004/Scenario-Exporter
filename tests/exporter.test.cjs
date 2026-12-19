@@ -25,13 +25,13 @@ test('scenario root merge rejects conflicting text and accepts a true expansion'
 });
 
 test('tab field merge keeps distinct positional fields separate', () => {
-  const merge = vm.runInNewContext('(' + block('function mergeTabsFieldRecords(', 'async function autoScrollAndOpenEntries(') + ')');
+  const merge = vm.runInNewContext('(' + block('function mergeTabsFieldRecords(', 'function getScenarioEditorTabs(') + ')');
   const result = merge([{label:'input_0',value:'Character name'}],[{label:'input_0',value:'Scenario title'}]);
   assert.equal(result.length,2);
 });
 
 test('tab field merge retains richer same-label values and captures new fields', () => {
-  const merge = vm.runInNewContext('(' + block('function mergeTabsFieldRecords(', 'async function autoScrollAndOpenEntries(') + ')');
+  const merge = vm.runInNewContext('(' + block('function mergeTabsFieldRecords(', 'function getScenarioEditorTabs(') + ')');
   const result = merge([{label:'Description',value:'A complete description with details.'}],[{label:'Description',value:'A complete description'},{label:'Greeting',value:'Hello there.'}]);
   assert.equal(result.length,2);
   assert.equal(result[0].value,'A complete description with details.');
