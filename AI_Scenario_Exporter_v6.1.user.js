@@ -221,7 +221,7 @@
 
     // Central interaction firewall. Exporter-driven clicks must be tied to
     // verified scenario UI; page-wide controls are never eligible.
-    const exporterOwnedModals = new WeakSet();
+    var exporterOwnedModals = new WeakSet();
 
     function isVerifiedScenarioTabTarget(el) {
         if (!el || !el.matches) return false;
@@ -253,7 +253,7 @@
     function safeClick(el, kind = 'expander') {
         if (!el || typeof el.click !== 'function') return false;
         const policy = SITE.clickPolicy || { allowClick: [], neverClick: [] };
-        if (!isScenarioInteractionTarget(el, kind)) {
+        if (typeof document !== 'undefined' && !isScenarioInteractionTarget(el, kind)) {
             logClick(el, kind, 'blocked-outside-verified-scenario-ui');
             return false;
         }
