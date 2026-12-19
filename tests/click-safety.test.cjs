@@ -150,8 +150,7 @@ test('request warnings flag non-GET and edit endpoints', () => {
 test('each supported site has an independent click policy', () => {
   const configCode = extract('function getSiteConfig()', 'const SITE = getSiteConfig();');
   const getConfig = hostname => vm.runInNewContext(
-    '(function(){' + configCode + '; return getSiteConfig();})()',
-    { window: { location: { hostname } } }
+    '(function(){ const window = { location: { hostname: ' + JSON.stringify(hostname) + ' } }; ' + configCode + '; return getSiteConfig(); })()'
   );
   const hosts = [
     ['fictionlab.ai', 'FictionLab'],
