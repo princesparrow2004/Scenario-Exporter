@@ -1304,6 +1304,33 @@
     }
 
 
+    function getScenarioEditorTabs(tabOrder) {
+        const names = new Set((tabOrder || []).map(name => String(name).trim().toLowerCase()));
+        const candidates = Array.from(document.querySelectorAll("button, [role='tab'], a")).filter(el => {
+            if (!el || el.closest("[data-exporter-ui]") || el.getBoundingClientRect().top >= 200) return false;
+            const label = String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase();
+            if (!names.has(label)) return false;
+            // Links and isolated buttons are too ambiguous to treat as editor tabs.
+            // Explicit tab semantics are accepted; otherwise the control must belong
+            // to a sibling group containing at least two recognized tab labels.
+            if (el.getAttribute("role") === "tab" || el.closest("[role='tablist']") ||
+                el.hasAttribute("aria-controls") || el.hasAttribute("aria-selected")) return true;
+            if (el.tagName !== "BUTTON" || el.closest("a, nav, header, [role='menu'], [role='menuitem']")) return false;
+            const parent = el.parentElement;
+            if (!parent) return false;
+            const siblingLabels = Array.from(parent.querySelectorAll(":scope > button, :scope > [role='tab']")).map(node =>
+                String(node.innerText || node.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase()
+            );
+            return siblingLabels.filter(value => names.has(value)).length >= 2;
+        });
+        const byName = new Map();
+        for (const el of candidates) {
+            const label = String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase();
+            if (!byName.has(label)) byName.set(label, el);
+        }
+        return (tabOrder || []).map(name => byName.get(String(name).trim().toLowerCase())).filter(Boolean);
+    }
+
     async function autoScrollAndOpenEntries(statusCallback) {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         const isChatPage = isChatPageCheck();
@@ -1311,13 +1338,7 @@
 
         // Check if we are on a multi-tab Scenario Creator/Editor (Details | Plot | Story | Characters | Lore | ... | Advanced)
         const tabOrder = ["Details", "Plot", "Story", "Characters", "Roles", "Lore", "Lorebook", "Script", "Story Cards", "Locations", "World", "Rules", "Style", "Opening", "Settings", "Advanced"];
-        const foundTabs = tabOrder.map(name =>
-            Array.from(document.querySelectorAll("button, [role='tab'], a")).find(el =>
-                !el.closest("[data-exporter-ui]") &&
-                el.getBoundingClientRect().top < 200 &&
-                new RegExp("^" + name + "$", "i").test((el.innerText || "").trim())
-            )
-        ).filter(Boolean);
+        const foundTabs = getScenarioEditorTabs(tabOrder);
 
         if (!isChatPage && foundTabs.length >= 2) {
             const pageScroller = document.scrollingElement || document.documentElement;
