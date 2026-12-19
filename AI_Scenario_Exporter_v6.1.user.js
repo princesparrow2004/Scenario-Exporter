@@ -246,8 +246,13 @@
         }
         const main = el.closest("main") || null;
         if (!main || el.closest("[role='dialog'], [aria-modal='true']")) return false;
-        // Only disclosure controls inside a scenario-like card/entry are clickable.
-        return kind === "expander" && isPlatformAccordionCandidate(el);
+        if (kind === "lore-filter") return true; // caller resolves exact known lore-category labels inside main
+        if (kind === "lore-card") {
+            return Boolean(el.closest("[class*='lore' i], [data-testid*='lore' i], [class*='story-card' i], [data-testid*='story-card' i]"));
+        }
+        // Accordion hydration and generic expanders must pass the semantic
+        // disclosure/card test; ordinary buttons are not eligible.
+        return (kind === "lore-entry" || kind === "expander") && isPlatformAccordionCandidate(el);
     }
 
     function safeClick(el, kind = 'expander') {
@@ -1127,7 +1132,7 @@
     }
 
     async function closeVisibleModal(modal, sleep) {
-        if (!modal) return;
+        if (!modal || !exporterOwnedModals.has(modal)) return;
         const closeBtn =
             modal.querySelector('button[aria-label*="close" i], button[class*="close" i], [data-dismiss]') ||
             Array.from(modal.querySelectorAll('button')).find(b => /^[×✕]$/.test((b.innerText || '').trim()));
@@ -1693,6 +1698,7 @@
                             openedInCategory++;
                             if (statusCallback) statusCallback("⏳ FictionLab Lore: " + category + " (" + openedInCategory + " hydrated)...");
                         }
+                        exporterOwnedModals.add(panel);
                         await closeVisibleModal(panel, sleep);
                         if (document.body.contains(panel)) {
                             const close = panel.querySelector("button[aria-label*='close' i], button[class*='close' i], [data-dismiss]");
@@ -1856,7 +1862,10 @@
                     count++;
                     if (statusCallback) statusCallback("⏳ " + platform + " " + category + ": " + count + " hydrated...");
                 }
-                if (panel) await closeVisibleModal(panel, sleep);
+                if (panel) {
+                    exporterOwnedModals.add(panel);
+                    await closeVisibleModal(panel, sleep);
+                }
                 if (trigger.matches("details")) trigger.open = false;
                 else if (trigger.getAttribute("aria-expanded") === "true" || trigger.getAttribute("data-state") === "open") {
                     safeClick(trigger, 'lore-entry');
