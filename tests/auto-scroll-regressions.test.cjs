@@ -72,7 +72,7 @@ function scenarioTabHelper(elements) {
     document: { querySelectorAll: () => elements }
   };
   return vm.runInNewContext(
-    source.slice(start, end) + '; this.getScenarioEditorTabs = getScenarioEditorTabs;',
+    source.slice(start, end) + '; ({ getScenarioEditorTabs });',
     context
   ).getScenarioEditorTabs;
 }
