@@ -104,8 +104,21 @@ test('automatic tab discovery accepts a sibling group of genuine editor tab butt
   assert.deepEqual(Array.from(getTabs(['Details', 'Plot', 'Story'])), [details, plot, story]);
 });
 
-test('automatic tab discovery accepts explicit accessible tab semantics', () => {
-  const tab = tabElement({ label: 'Lore', role: 'tab' });
-  const getTabs = scenarioTabHelper([tab]);
-  assert.deepEqual(Array.from(getTabs(['Lore'])), [tab]);
+test('automatic tab discovery rejects isolated accessible tabs and site settings groups', () => {
+  const lore = tabElement({ label: 'Lore', role: 'tab' });
+  const settings = tabElement({ label: 'Settings', role: 'tab' });
+  const getTabs = scenarioTabHelper([lore, settings]);
+  assert.deepEqual(Array.from(getTabs(['Lore', 'Settings'])), []);
+});
+
+test('automatic tab discovery accepts a verified scenario tablist including its Settings tab', () => {
+  const tablist = { querySelectorAll: () => [details, lore, settings] };
+  const details = tabElement({ label: 'Details', role: 'tab', parent: tablist });
+  const lore = tabElement({ label: 'Lore', role: 'tab', parent: tablist });
+  const settings = tabElement({ label: 'Settings', role: 'tab', parent: tablist });
+  for (const el of [details, lore, settings]) {
+    el.closest = selector => selector.includes("tablist") ? tablist : null;
+  }
+  const getTabs = scenarioTabHelper([details, lore, settings]);
+  assert.deepEqual(Array.from(getTabs(['Details', 'Lore', 'Settings'])), [details, lore, settings]);
 });
