@@ -165,7 +165,7 @@
     }
 
     function addResolvedImage(label, url, keyHint = '', categoryHint = '') {
-        const full = resolveCdnUrl(url, keyHint);
+        const full = sanitizeRecordedUrl(resolveCdnUrl(url, keyHint));
         if (!full) return;
         const low = full.toLowerCase();
         if (
@@ -210,7 +210,7 @@
         const entry = {
             site: SITE.name,
             selector: clickSelector(el),
-            visibleText: String(el?.innerText || el?.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 180),
+            visibleText: sanitizeRecordedUrl(String(el?.innerText || el?.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 180)),
             kind,
             outcome
         };
@@ -1036,7 +1036,7 @@
         const urls = [];
         for (const i of imgs) {
             addResolvedImage(i.alt || store.detectedTitle || 'DOM Image', i.src);
-            urls.push(i.src);
+            urls.push(sanitizeRecordedUrl(i.src));
         }
         return Array.from(new Set(urls));
     }
