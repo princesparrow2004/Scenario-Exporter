@@ -1305,30 +1305,43 @@
 
 
     function getScenarioEditorTabs(tabOrder) {
-        const names = new Set((tabOrder || []).map(name => String(name).trim().toLowerCase()));
+        const names = new Set((tabOrder || []).map(name => String(name).trim().replace(/\\s+/g, " ").toLowerCase()));
+        // A scenario editor has a recognizable content-tab group. Generic site
+        // navigation (including Settings/Layout) is never enough to activate clicks.
+        const scenarioLabels = new Set(["details", "plot", "story", "characters", "roles", "lore", "lorebook", "story cards", "locations", "world", "opening"]);
         const candidates = Array.from(document.querySelectorAll("button, [role='tab'], a")).filter(el => {
-            if (!el || el.closest("[data-exporter-ui]") || el.getBoundingClientRect().top >= 200) return false;
+            if (!el || el.closest("[data-exporter-ui], a, nav, header, [role='menu'], [role='menuitem']") ||
+                el.getBoundingClientRect().top >= 200) return false;
             const label = String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase();
             if (!names.has(label)) return false;
-            // Links and isolated buttons are too ambiguous to treat as editor tabs.
-            // Explicit tab semantics are accepted; otherwise the control must belong
-            // to a sibling group containing at least two recognized tab labels.
             if (el.getAttribute("role") === "tab" || el.closest("[role='tablist']") ||
                 el.hasAttribute("aria-controls") || el.hasAttribute("aria-selected")) return true;
-            if (el.tagName !== "BUTTON" || el.closest("a, nav, header, [role='menu'], [role='menuitem']")) return false;
-            const parent = el.parentElement;
-            if (!parent) return false;
-            const siblingLabels = Array.from(parent.querySelectorAll(":scope > button, :scope > [role='tab']")).map(node =>
-                String(node.innerText || node.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase()
-            );
+            if (el.tagName !== "BUTTON" || !el.parentElement) return false;
+            const siblingLabels = Array.from(el.parentElement.querySelectorAll(":scope > button, :scope > [role='tab']"))
+                .map(node => String(node.innerText || node.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase());
             return siblingLabels.filter(value => names.has(value)).length >= 2;
         });
-        const byName = new Map();
+        // Validate each tab group independently. Never combine a "Story" control
+        // from page content with "Settings" from the site's global navigation.
+        const groups = new Map();
         for (const el of candidates) {
+            const group = el.closest("[role='tablist']") || el.parentElement;
+            if (!group) continue;
+            if (!groups.has(group)) groups.set(group, []);
+            groups.get(group).push(el);
+        }
+        const valid = [];
+        for (const group of groups.values()) {
+            const labels = group.map(el => String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase());
+            if (new Set(labels).size < 2 || !labels.some(label => scenarioLabels.has(label))) continue;
+            valid.push(...group);
+        }
+        const byName = new Map();
+        for (const el of valid) {
             const label = String(el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ").toLowerCase();
             if (!byName.has(label)) byName.set(label, el);
         }
-        return (tabOrder || []).map(name => byName.get(String(name).trim().toLowerCase())).filter(Boolean);
+        return (tabOrder || []).map(name => byName.get(String(name).trim().replace(/\\s+/g, " ").toLowerCase())).filter(Boolean);
     }
 
     async function autoScrollAndOpenEntries(statusCallback) {
