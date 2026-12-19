@@ -63,3 +63,49 @@ test('chat scans harvest DOM messages at every scroll position without expanding
   assert.equal(counts.imageHarvests, h.positions.length);
   assert.equal(counts.expandCalls, 0, 'chat scanning must not click expansion controls');
 });
+
+function scenarioTabHelper(elements) {
+  const start = source.indexOf('function getScenarioEditorTabs(');
+  const end = source.indexOf('async function autoScrollAndOpenEntries(', start);
+  assert.ok(start >= 0 && end > start, 'verified tab discovery helper exists');
+  const context = {
+    document: { querySelectorAll: () => elements }
+  };
+  return vm.runInNewContext(
+    source.slice(start, end) + '; this.getScenarioEditorTabs = getScenarioEditorTabs;',
+    context
+  ).getScenarioEditorTabs;
+}
+
+function tabElement({ label, tagName = 'BUTTON', role = '', parent = null, nav = false, explicit = false } = {}) {
+  const el = {
+    tagName, innerText: label, textContent: label, parentElement: parent,
+    getAttribute(name) { return name === 'role' ? role || null : null; },
+    hasAttribute(name) { return explicit && (name === 'aria-controls' || name === 'aria-selected'); },
+    closest(selector) { return nav && /nav|header|a/.test(selector) ? {} : (selector.includes("tablist") && role === 'tab' ? {} : null); },
+    getBoundingClientRect() { return { top: 20 }; }
+  };
+  return el;
+}
+
+test('automatic tab discovery ignores isolated buttons and ordinary navigation links', () => {
+  const random = tabElement({ label: 'Story' });
+  const link = tabElement({ label: 'Lore', tagName: 'A', nav: true });
+  const getTabs = scenarioTabHelper([random, link]);
+  assert.deepEqual(Array.from(getTabs(['Story', 'Lore'])), []);
+});
+
+test('automatic tab discovery accepts a sibling group of genuine editor tab buttons', () => {
+  const parent = { querySelectorAll: () => [details, plot, story] };
+  const details = tabElement({ label: 'Details', parent });
+  const plot = tabElement({ label: 'Plot', parent });
+  const story = tabElement({ label: 'Story', parent });
+  const getTabs = scenarioTabHelper([details, plot, story]);
+  assert.deepEqual(Array.from(getTabs(['Details', 'Plot', 'Story'])), [details, plot, story]);
+});
+
+test('automatic tab discovery accepts explicit accessible tab semantics', () => {
+  const tab = tabElement({ label: 'Lore', role: 'tab' });
+  const getTabs = scenarioTabHelper([tab]);
+  assert.deepEqual(Array.from(getTabs(['Lore'])), [tab]);
+});
