@@ -237,7 +237,7 @@
         const formSubmit = type === 'submit' || type === 'image' ||
             (tag === 'button' && el.closest?.('form') && (!type || type === 'submit')) ||
             Boolean(formAction);
-        const dangerousUrl = /(?:logout|log-out|signout|sign-out|delete|checkout)(?:[/?#._-]|$)/i.test(urlText);
+        const dangerousUrl = /(?:logout|log-out|signout|sign-out|delete|checkout)(?:[/?#._\s-]|$)/i.test(urlText);
         const dangerousAttributes = policy.neverClick.some(rule => rule && descriptor.toLowerCase().includes(String(rule).toLowerCase()));
         if (formSubmit || dangerousUrl || dangerousAttributes) {
             logClick(el, kind, 'blocked-by-safety-rule');
