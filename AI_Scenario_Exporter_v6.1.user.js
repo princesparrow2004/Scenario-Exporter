@@ -268,7 +268,7 @@
     function noteRequest(method, rawUrl, blocked = false) {
         const url = sanitizeRecordedUrl(rawUrl);
         const upperMethod = String(method || 'GET').toUpperCase();
-        const editEndpoint = /\/api\/edit-scenario(?:[/?#]|$)/i.test(String(rawUrl || ''));
+        const editEndpoint = /\/api\/[^?#]*(?:edit|save|update)(?:[/?#]|$)/i.test(String(rawUrl || ''));
         const warning = blocked
             ? 'Blocked during export: ' + upperMethod + ' ' + url
             : (upperMethod !== 'GET' || editEndpoint)
@@ -1171,7 +1171,17 @@
 
     async function expandVisibleToggles(scopeRoot, sleep) {
         for (const det of Array.from(scopeRoot.querySelectorAll("details:not([open])"))) {
-            if (!det.closest("[data-exporter-ui], header, nav, [class*='comment' i]")) det.open = true;
+            if (det.closest("[data-exporter-ui], header, nav, [class*='comment' i]")) continue;
+            if (!ENABLE_EXPLORATORY_CLICKS) {
+                logClick(det, 'expander', 'disabled-by-master-switch');
+                continue;
+            }
+            if (DRY_RUN) {
+                logClick(det, 'expander', 'dry-run');
+                continue;
+            }
+            det.open = true;
+            logClick(det, 'expander', 'opened');
         }
         const expandButtons = Array.from(scopeRoot.querySelectorAll("button, [role='button'], [aria-expanded='false'], summary, .ql-spoiler-true"));
         for (const el of expandButtons) {
